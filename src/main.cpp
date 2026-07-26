@@ -42,10 +42,10 @@ void signalHandler(int sig) {
 void printBanner() {
     std::cout << R"(
 ╔══════════════════════════════════════════════════════════╗
-║        Low Power Detection System - RK3588              ║
-║        低功耗智能检测系统                                 ║
-║        Version 1.0.0 | C++17 | RKNN NPU                ║
-║        Capture: Camera (RTSP/V4L2) + File (MP4)        ║
+║        Low Power Detection System - RK3588               ║
+║        低功耗智能检测系统v1.0                              ║
+║        Version 1.0.0 | C++17 | RKNN NPU                  ║
+║        Capture: Camera (RTSP/V4L2) + File (MP4)          ║
 ╚══════════════════════════════════════════════════════════╝
 )" << std::endl;
 }

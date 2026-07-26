@@ -1,14 +1,12 @@
 /**
  * @file pipeline.h
- * @brief 管道调度器 — WATCH/ALERT 状态机
+ * @brief 管道调度器 — 全局 WATCH/ALERT 状态机 + 2×2 合成
  *
- * 协调 CaptureManager、InferenceEngine、Recorder、StreamPusher 四个模块。
+ * 状态机 (全局):
+ *   WATCH ──任意通道有人靠近──▶ ALERT (开始 2×2 录制)
+ *   ALERT ──全部通道无靠近持续 hold_time──▶ WATCH (停止录制 + 推流)
  *
- * 状态机 (每路独立):
- *   WATCH ──有人靠近 (立即)──▶ ALERT
- *   ALERT ──无人靠近持续 alert_hold_time_ms──▶ WATCH
- *
- * 无冷却期: WATCH 下检测到 close 立即切 ALERT，不延迟。
+ * 2×2 合成: 4 路 640×640 带框帧 → RGA imresize 640×540 tile → 拼接 1280×1080
  */
 
 #ifndef LOW_POWER_PIPELINE_H
@@ -24,21 +22,14 @@
 #include <memory>
 #include <thread>
 #include <atomic>
-#include <vector>
+#include <array>
 #include <cstdint>
 
 namespace lpd {
 
 enum class PipelineState {
     WATCH,   // 低帧率监控
-    ALERT,   // 高帧率报警 + 录像
-};
-
-struct ChannelPipelineState {
-    PipelineState state = PipelineState::WATCH;
-    int64_t last_close_time_ms = 0;       // ALERT 下最后一次检测到 close 的时间戳
-    int alert_count = 0;
-    std::vector<Track> last_detections;
+    ALERT,   // 高帧率报警 + 2×2 合成录像
 };
 
 class Pipeline {
@@ -49,28 +40,30 @@ public:
     Pipeline(const Pipeline&) = delete;
     Pipeline& operator=(const Pipeline&) = delete;
 
-    /// 初始化 (创建子模块, 注册回调)
     bool initialize(const AppConfig& config);
-
-    /// 启动管道 (启动所有子线程)
     void start();
-
-    /// 停止管道
     void stop();
-
-    /// 阻塞运行 (直到收到停止信号)
     void run();
-
-    /// 打印统计信息
     void printStats() const;
 
 private:
+    /// 接收推理结果回调
     void onInferResult(const InferResult& result);
-    void handleWatch(int channel, const InferResult& result);
-    void handleAlert(int channel, const InferResult& result);
-    void enterAlert(int channel, const InferResult& result);
-    void exitAlert(int channel, const InferResult& result);
-    bool shouldExitAlert(int channel, const InferResult& result);
+
+    /// 进入 ALERT
+    void enterAlert();
+
+    /// 退出 ALERT
+    void exitAlert();
+
+    /// 检查是否应退出 ALERT (所有通道无 close 超过 hold_time)
+    bool shouldExitAlert();
+
+    /// 2×2 合成: 4 路 640×640 → RGA 缩放拼接 → 1280×1080
+    cv::Mat composeGrid();
+
+    /// 填充缺失通道为黑色 640×640
+    static cv::Mat blackTile(int size);
 
     AppConfig config_;
 
@@ -79,10 +72,20 @@ private:
     std::unique_ptr<Recorder> recorder_;
     std::unique_ptr<StreamPusher> stream_pusher_;
 
-    ChannelPipelineState channel_states_[4];
+    // 全局状态
+    PipelineState state_ = PipelineState::WATCH;
+    int64_t last_close_time_ms_ = 0;
+    int alert_count_ = 0;
+
+    // 每路最新帧 (640×640 带框 BGR)
+    std::array<cv::Mat, 4> latest_frames_;
+    std::array<bool, 4> frame_ready_ = {false, false, false, false};
+
+    // 跳帧计数器 (WATCH 模式)
+    int watch_frame_count_ = 0;
 
     bool running_ = false;
-    std::thread pipeline_thread_;
+    int channel_count_ = 0;
 };
 
 } // namespace lpd

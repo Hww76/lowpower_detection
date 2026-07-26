@@ -31,5 +31,11 @@ clips/
 .DS_Store
 Thumbs.db
 
+# CodeGraph knowledge graph index
+.codegraph/
+.mcp.json
+
 # Third-party libraries (symlinks to system paths)
 third_party/
+
+CLAUDE.md

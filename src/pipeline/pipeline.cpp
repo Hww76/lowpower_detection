@@ -1,10 +1,15 @@
 /**
  * @file pipeline.cpp
- * @brief Pipeline 状态机实现
+ * @brief Pipeline 全局状态机 + 2×2 合成实现
+ *
+ * WATCH: 轮询推理结果，检查任意通道是否有人靠近
+ * ALERT: RGA 2×2 合成 1280×1080 → MPP 编码 → MP4 录制
  */
 
 #include "pipeline/pipeline.h"
+#include "utils/rga_helper.h"
 #include "utils/logger.h"
+
 #include <chrono>
 #include <sys/stat.h>
 
@@ -20,13 +25,14 @@ bool Pipeline::initialize(const AppConfig& config) {
     config_ = config;
     LOG_INFO("Pipeline 初始化中...");
 
-    // 1. 采集模块 (支持 camera + file 双模式)
+    // 1. 采集模块
     capture_ = std::make_unique<CaptureManager>();
     if (!capture_->initialize(config)) {
         LOG_ERROR("CaptureManager 初始化失败");
         return false;
     }
-    LOG_INFO("  [OK] CaptureManager (%d channels)", capture_->getChannelCount());
+    channel_count_ = capture_->getChannelCount();
+    LOG_INFO("  [OK] CaptureManager (%d channels)", channel_count_);
 
     // 2. 推理模块
     inference_ = std::make_unique<InferenceEngine>();
@@ -34,13 +40,6 @@ bool Pipeline::initialize(const AppConfig& config) {
         LOG_ERROR("InferenceEngine 初始化失败");
         return false;
     }
-    inference_->setAlertCallback([this](int ch, bool enter) {
-        if (enter) LOG_INFO("  [Callback] channel=%d ALERT 触发", ch);
-    });
-    inference_->setRecordFrameCallback([this](int ch, const cv::Mat& frame) {
-        if (recorder_ && recorder_->isRecording(ch))
-            recorder_->write(ch, frame);
-    });
     inference_->setResultCallback([this](const InferResult& r) {
         onInferResult(r);
     });
@@ -62,145 +61,192 @@ bool Pipeline::initialize(const AppConfig& config) {
     }
     LOG_INFO("  [OK] StreamPusher");
 
-    // 5. 初始化每路状态
-    for (int i = 0; i < 4; ++i)
-        channel_states_[i] = ChannelPipelineState{};
-
     LOG_INFO("Pipeline 初始化完成");
     return true;
 }
 
 void Pipeline::start() {
     running_ = true;
-    stream_pusher_->start();    // 推流线程 (阻塞等待任务)
-    capture_->startAll();       // 采集线程
-    inference_->start(capture_.get());  // 推理线程
-    LOG_INFO("Pipeline 所有子模块已启动 (共 %d 路)", config_.cameraCount());
+    stream_pusher_->start();
+    capture_->startAll();
+    inference_->start(capture_.get());
+    LOG_INFO("Pipeline 所有子模块已启动");
 }
 
 void Pipeline::stop() {
     running_ = false;
     LOG_INFO("Pipeline 停止中...");
-    if (inference_)       inference_->stop();
-    if (capture_)         capture_->stopAll();
-    if (recorder_)        recorder_->stopAll();
-    if (stream_pusher_)   stream_pusher_->stop();
+    if (inference_)     inference_->stop();
+    if (capture_)       capture_->stopAll();
+    if (recorder_)      recorder_->stopAll();
+    if (stream_pusher_) stream_pusher_->stop();
     LOG_INFO("Pipeline 已停止");
 }
 
 void Pipeline::run() {
-    if (!running_) {
-        LOG_WARN("Pipeline 未启动, 先调用 start()");
-        return;
-    }
     while (running_) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    }
-}
-
-void Pipeline::onInferResult(const InferResult& result) {
-    int ch = result.channel_id;
-    if (ch < 0 || ch >= 4) return;
-
-    auto& cs = channel_states_[ch];
-    if (cs.state == PipelineState::WATCH)
-        handleWatch(ch, result);
-    else
-        handleAlert(ch, result);
-}
-
-void Pipeline::handleWatch(int channel, const InferResult& result) {
-    auto& cs = channel_states_[channel];
-    cs.last_detections = result.tracks;
-
-    // WATCH → ALERT: 有人靠近立刻切换，无冷却期
-    bool any_close = false;
-    for (const auto& kv : result.proximity_states) {
-        if (kv.second.is_close) { any_close = true; break; }
-    }
-
-    if (any_close) {
-        enterAlert(channel, result);
-    }
-}
-
-void Pipeline::handleAlert(int channel, const InferResult& result) {
-    auto& cs = channel_states_[channel];
-
-    bool any_close = false;
-    for (const auto& kv : result.proximity_states) {
-        if (kv.second.is_close) { any_close = true; break; }
-    }
-
-    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-
-    if (any_close) {
-        // 还有人靠近，刷新时间戳
-        cs.last_close_time_ms = now_ms;
-    } else if (cs.last_close_time_ms > 0 &&
-               (now_ms - cs.last_close_time_ms) >= config_.alert_hold_time_ms) {
-        // 无人靠近超过 hold 时间 → 退出 ALERT
-        exitAlert(channel, result);
-    }
-}
-
-void Pipeline::enterAlert(int channel, const InferResult& result) {
-    auto& cs = channel_states_[channel];
-    cs.state = PipelineState::ALERT;
-    cs.alert_count++;
-
-    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    cs.last_close_time_ms = now_ms;  // 进入 ALERT 时即认为刚检测到 close
-
-    LOG_INFO("========================================");
-    LOG_INFO("[CH%d] WATCH → ALERT (第 %d 次触发)", channel, cs.alert_count);
-    LOG_INFO("[CH%d] 开始录像...", channel);
-    LOG_INFO("========================================");
-
-    int w = config_.output_width;
-    int h = config_.output_height;
-    if (w <= 0 || h <= 0) {
-        w = result.frame.cols;
-        h = result.frame.rows;
-    }
-    recorder_->start(channel, w, h);
-    recorder_->write(channel, result.frame);
-}
-
-void Pipeline::exitAlert(int channel, const InferResult& result) {
-    auto& cs = channel_states_[channel];
-    cs.state = PipelineState::WATCH;
-    cs.last_close_time_ms = 0;
-
-    std::string saved_path = recorder_->stop(channel);
-
-    LOG_INFO("========================================");
-    LOG_INFO("[CH%d] ALERT → WATCH (无人靠近超过 %dms)", channel, config_.alert_hold_time_ms);
-    LOG_INFO("[CH%d] 录像已保存: %s", channel, saved_path.c_str());
-    LOG_INFO("========================================");
-
-    // 提交推流任务
-    if (!saved_path.empty() && config_.enable_rtmp) {
-        StreamTask task;
-        task.channel_id = channel;
-        task.file_path = saved_path;
-        task.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        if (!stream_pusher_->pushTask(task))
-            LOG_WARN("[CH%d] 推流任务提交失败 (队列满)", channel);
-        else
-            LOG_INFO("[CH%d] 推流任务已提交: %s", channel, saved_path.c_str());
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 }
 
 void Pipeline::printStats() const {
     LOG_INFO("========== Pipeline 统计 ==========");
-    int n = capture_ ? capture_->getChannelCount() : 0;
-    for (int i = 0; i < n; ++i)
-        LOG_INFO("  Channel %d: alert_count=%d", i, channel_states_[i].alert_count);
+    LOG_INFO("  Channel count: %d", channel_count_);
+    LOG_INFO("  Alert count: %d", alert_count_);
+    LOG_INFO("  State: %s", (state_ == PipelineState::WATCH) ? "WATCH" : "ALERT");
     LOG_INFO("====================================");
+}
+
+// ================================================================
+// 推理结果回调
+// ================================================================
+
+void Pipeline::onInferResult(const InferResult& result) {
+    int ch = result.channel_id;
+    if (ch < 0 || ch >= 4) return;
+
+    // 存储最新帧
+    if (!result.frame.empty()) {
+        latest_frames_[ch] = result.frame.clone();
+        frame_ready_[ch] = true;
+    }
+
+    if (state_ == PipelineState::WATCH) {
+        // WATCH 跳帧
+        watch_frame_count_++;
+        if (watch_frame_count_ % config_.watch_frame_skip != 0)
+            return;
+
+        // 检查是否有人靠近
+        if (result.alert_triggered) {
+            enterAlert();
+        }
+    } else {
+        // ALERT 模式
+        auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+
+        // 刷新 close 时间戳
+        if (result.alert_triggered) {
+            last_close_time_ms_ = now_ms;
+        }
+
+        // 合成并录制
+        cv::Mat composite = composeGrid();
+        if (!composite.empty() && recorder_->isRecording()) {
+            recorder_->write(composite);
+        }
+
+        // 检查退出
+        if (shouldExitAlert()) {
+            exitAlert();
+        }
+    }
+}
+
+// ================================================================
+// 状态转换
+// ================================================================
+
+void Pipeline::enterAlert() {
+    state_ = PipelineState::ALERT;
+    alert_count_++;
+
+    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    last_close_time_ms_ = now_ms;
+
+    LOG_INFO("========================================");
+    LOG_INFO("WATCH → ALERT (第 %d 次触发)", alert_count_);
+    LOG_INFO("开始 2×2 合成录像...");
+    LOG_INFO("========================================");
+
+    recorder_->start();
+}
+
+void Pipeline::exitAlert() {
+    state_ = PipelineState::WATCH;
+    last_close_time_ms_ = 0;
+
+    std::string saved_path = recorder_->stop();
+
+    LOG_INFO("========================================");
+    LOG_INFO("ALERT → WATCH");
+    LOG_INFO("录像已保存: %s", saved_path.c_str());
+    LOG_INFO("========================================");
+
+    // 提交推流任务
+    if (!saved_path.empty() && config_.enable_rtmp) {
+        StreamTask task;
+        task.channel_id = 0;
+        task.file_path = saved_path;
+        task.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (!stream_pusher_->pushTask(task))
+            LOG_WARN("推流任务提交失败");
+        else
+            LOG_INFO("推流任务已提交: %s", saved_path.c_str());
+    }
+}
+
+bool Pipeline::shouldExitAlert() {
+    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    if (last_close_time_ms_ > 0 &&
+        (now_ms - last_close_time_ms_) >= config_.alert_hold_time_ms) {
+        return true;
+    }
+    return false;
+}
+
+// ================================================================
+// 2×2 合成: 640×640×4 → 1280×1080
+// ================================================================
+
+cv::Mat Pipeline::composeGrid() {
+    const int tile_w = 640;
+    const int tile_h = 540;
+    const int out_w  = 1280;
+    const int out_h  = 1080;
+
+    cv::Mat composite(out_h, out_w, CV_8UC3, cv::Scalar(0, 0, 0));
+
+    RgaHelper& rga = RgaHelper::get();
+
+    for (int i = 0; i < channel_count_; ++i) {
+        // 缺失通道填黑色
+        cv::Mat src;
+        if (frame_ready_[i] && !latest_frames_[i].empty()) {
+            src = latest_frames_[i];
+        } else {
+            src = blackTile(config_.img_size);
+        }
+
+        cv::Mat tile(tile_h, tile_w, CV_8UC3);
+
+        // RGA resize 640×640 → 640×540
+        bool rga_ok = false;
+        if (rga.isAvailable()) {
+            rga_ok = rga.resize(src, tile);
+        }
+
+        if (!rga_ok) {
+            cv::resize(src, tile, cv::Size(tile_w, tile_h));
+        }
+
+        // 放入 2×2 网格: row=i/2, col=i%2
+        int row = i / 2, col = i % 2;
+        int x = col * tile_w, y = row * tile_h;
+        tile.copyTo(composite(cv::Rect(x, y, tile_w, tile_h)));
+    }
+
+    return composite;
+}
+
+cv::Mat Pipeline::blackTile(int size) {
+    static cv::Mat black(size, size, CV_8UC3, cv::Scalar(0, 0, 0));
+    return black;
 }
 
 } // namespace lpd

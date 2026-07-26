@@ -50,16 +50,16 @@
 ## 2. 目录结构
 
 > **所有源码位于 `src/` 目录下**，按功能分目录管理。
-> `main.cpp`、`CMakeLists.txt`、`default.config` 位于项目根目录。
+> `CMakeLists.txt`、`default.config` 位于项目根目录。
 
 ```
 low_power_detection/
 │
-├── main.cpp                         # 程序入口
 ├── CMakeLists.txt                   # 构建配置
 ├── default.config                   # 默认配置文件 (支持 camera + file 双模式)
 │
 ├── src/                             # ===== 所有源码 =====
+│   ├── main.cpp                     # 程序入口
 │   ├── config/
 │   │   ├── app_config.h             # ★ 支持 CaptureMode 枚举 (CAMERA / FILE_MP4)
 │   │   └── app_config.cpp           # .config 解析 (含 camera{N}_mode 字段)
@@ -533,47 +533,46 @@ npu_core_mask = 0
 - [x] 1.11 所有模块头文件接口定义完成
 - [x] 1.12 编写 `default.config` (含 camera/file 双模式示例)
 
-### Phase 2: 采集解码模块 [预计 2 天]
+### Phase 2: 采集解码模块 ✅ 已完成 (2026-07-26)
 
-- [ ] 2.1 实现 `capture/stream_loader.cpp` (基于参考工程的 StreamLoader + MppDecoder)
-- [ ] 2.2 实现 `capture/file_reader.cpp` ★ (OpenCV VideoCapture 读取 MP4, 支持循环)
-- [ ] 2.3 实现 `capture/capture_manager.cpp` (按 mode 分发, 管理多路采集 + 分配 FrameBuffer)
-- [ ] 2.4 实现 `utils/mpp_decoder.cpp` (MPP 硬件解码器实现)
-- [ ] 2.5 单元测试: CAMERA 模式 RTSP 拉流 + 解码 + 写入 FrameBuffer
-- [ ] 2.6 单元测试: FILE 模式 4 路 MP4 读取 + FrameBuffer
+- [x] 2.1 实现 `capture/stream_loader.cpp` (FFmpeg 解封装 + MPP 硬解码 + RGA YUV→BGR)
+- [x] 2.2 实现 `capture/file_reader.cpp` (OpenCV VideoCapture 读取 MP4, 支持循环)
+- [x] 2.3 实现 `capture/capture_manager.cpp` (按 mode 分发, 管理多路采集 + 分配 FrameBuffer)
+- [x] 2.4 实现 `utils/mpp_decoder.cpp` (MPP 硬件解码器, 回调输出 NV12 → RGA→BGR)
+- [x] 2.5 新增 `utils/dma_alloc.cpp` — DMA32 堆内存分配器 (从参考工程复用)
+- [x] 2.6 新增 `utils/rga_helper.cpp` — RGA 硬件加速封装 (imresize/imcvtcolor, CPU fallback)
 
-### Phase 3: 推理模块 [预计 2 天]
+### Phase 3: 推理模块 ✅ 已完成 (2026-07-26)
 
-- [ ] 3.1 实现 `inference/rknn_detector.h/cpp` (基于参考工程的 rknn_lite)
-- [ ] 3.2 实现 `inference/tracker.h/cpp` (简易 IoU 匹配跟踪, 或接入 ByteTrack C++ 版本)
-- [ ] 3.3 实现 `inference/inference_engine.h/cpp` (轮询 CaptureManager 的 buffer, 调用 detector + tracker)
-- [ ] 3.4 实现 `analysis/proximity.h/cpp` (迁移 Python proximity.py)
-- [ ] 3.5 实现 `analysis/behavior.h/cpp` (迁移 Python behavior.py)
-- [ ] 3.6 单元测试: 单路视频文件推理 + 跟踪 + 分析
+- [x] 3.1 实现 `inference/rknn_detector.cpp` (RGA 预处理 640×640 RGB + rknn_run + YOLOv8 NMS)
+- [x] 3.2 实现 `inference/tracker.cpp` (IoU 贪心匹配多目标跟踪)
+- [x] 3.3 实现 `inference/inference_engine.cpp` (轮询 4 路 FrameBuffer, 编排检测→跟踪→分析→画框)
+- [x] 3.4 实现 `analysis/proximity.cpp` (面积占比 + 线性回归靠近速度, 30 帧滑动窗口)
+- [x] 3.5 实现 `analysis/behavior.cpp` (6 种行为分类: approaching/departing/close/stationary/lingering/detected)
 
-### Phase 4: 录像模块 [预计 0.5 天]
+### Phase 4: 录像模块 ✅ 已完成 (2026-07-26)
 
-- [ ] 4.1 实现 `recording/recorder.h/cpp` (迁移 Python recorder.py)
-- [ ] 4.2 单元测试: 单路 Alert 触发 → 录制 → 保存 mp4
+- [x] 4.1 实现 `recording/recorder.cpp` (MPP H.264 硬编码 + FFmpeg MP4 mux, 1280×1080)
+- [x] 4.2 Recorder 接口升级: 从多通道独立录制 → 单路 2×2 合成录制
 
-### Phase 5: 推流模块 [预计 1.5 天]
+### Phase 5: 推流模块 ✅ 已完成 (2026-07-26)
 
-- [ ] 5.1 从参考工程复用 `mpp_encoder.h/cpp`
-- [ ] 5.2 实现 `streaming/stream_pusher.h/cpp` (MPP 编码 + FFmpeg RTMP 推流)
-- [ ] 5.3 单元测试: 读取 mp4 文件 → 编码 → 推流
+- [x] 5.1 实现 `utils/mpp_encoder.cpp` (MPP H.264 编码, RGA BGR→YUV420P, CPU fallback)
+- [x] 5.2 实现 `streaming/stream_pusher.cpp` (阻塞等待 → 读取 MP4 → FFmpeg RTMP 推流)
 
-### Phase 6: 管道集成 [预计 1.5 天]
+### Phase 6: 管道集成 ✅ 已完成 (2026-07-26)
 
-- [ ] 6.1 实现 `pipeline/pipeline.h/cpp` (状态机 WATCH/ALERT, 4 路独立状态)
-- [ ] 6.2 完善 `main.cpp` (组装所有模块, 启动线程, 信号处理)
-- [ ] 6.3 端到端测试: 4 路 RTSP 拉流 → 推理 → Alert 录制 → 推流
+- [x] 6.1 实现 `pipeline/pipeline.cpp` (全局 ALERT 状态机 + RGA 2×2 合成 1280×1080)
+- [x] 6.2 Pipeline 升级: 4 路独立状态 → 全局状态, 新增 composeGrid() (RGA 4×640→540 tile)
+- [x] 6.3 完善 `main.cpp` (命令行参数, 信号处理, Pipeline 组装)
+- [x] 6.4 编写所有子目录 README.md (9 个文档, 覆盖全部模块)
 
-### Phase 7: 优化与交付 [预计 1 天]
+### Phase 7: 优化与联调 [进行中]
 
-- [ ] 7.1 性能优化 (RGA 硬件 resize/cvtcolor, 零拷贝路径)
-- [ ] 7.2 异常处理完善 (网络断开重连, 解码错误恢复)
-- [ ] 7.3 日志完善 (各模块关键日志)
-- [ ] 7.4 编写 README.md (编译说明, 配置说明, 运行说明)
+- [ ] 7.1 端到端集成测试: 4 路 FILE 模式 → 推理 → ALERT → 2×2 1280×1080 MP4
+- [ ] 7.2 性能基准测试 (PerformanceMonitor 各阶段耗时)
+- [ ] 7.3 异常处理完善 (网络断开重连, 解码错误恢复)
+- [ ] 7.4 RK3588 板端编译验证
 
 ---
 

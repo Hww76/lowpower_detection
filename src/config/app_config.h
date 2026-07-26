@@ -92,7 +92,7 @@ public:
     std::string output_dir = "clips";
     int output_fps = 25;
     int output_width = 1280;
-    int output_height = 720;
+    int output_height = 1080;
 
     // ================================================================
     // 推流
