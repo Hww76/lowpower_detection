@@ -216,8 +216,7 @@ public:
     int watch_frame_skip = 10;       // WATCH: 每 N 帧推理一次
     int alert_frame_skip = 1;        // ALERT: 每 N 帧推理一次
     float proximity_area_ratio = 0.12f; // bbox 面积占比 > 此值 → 靠近
-    int alert_hold_frames = 15;      // 连续 N 帧无人靠近 → 退出 ALERT
-    float alert_cooldown_sec = 3.0f; // 退出 ALERT 后冷却时间
+    int alert_hold_time_ms = 2000;   // ALERT→WATCH: 无人靠近持续此时间后退出 (ms)
 
     // ---- 录像配置 ----
     std::string output_dir = "clips";
@@ -423,8 +422,7 @@ enum class PipelineState { WATCH, ALERT };
 
 struct ChannelState {
     PipelineState state = PipelineState::WATCH;
-    int alert_exit_counter = 0;
-    int64_t last_alert_end_time = 0;  // 冷却计时
+    int64_t last_close_time_ms = 0;   // ALERT 下最后检测到 close 的时间戳
     int alert_count = 0;
 };
 
@@ -496,8 +494,7 @@ conf_threshold = 0.4
 watch_frame_skip = 10
 alert_frame_skip = 1
 proximity_area_ratio = 0.12
-alert_hold_frames = 15
-alert_cooldown_sec = 3.0
+alert_hold_time_ms = 2000   # ms, ALERT 下无人靠近持续此时间后退出
 
 # ---- 录像 ----
 output_dir = clips

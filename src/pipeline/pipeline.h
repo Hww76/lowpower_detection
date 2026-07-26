@@ -5,9 +5,10 @@
  * 协调 CaptureManager、InferenceEngine、Recorder、StreamPusher 四个模块。
  *
  * 状态机 (每路独立):
- *   WATCH ──有人靠近──▶ ALERT ──无人靠近持续N帧──▶ WATCH
+ *   WATCH ──有人靠近 (立即)──▶ ALERT
+ *   ALERT ──无人靠近持续 alert_hold_time_ms──▶ WATCH
  *
- * 逻辑完全对应 Python video_pipeline.py:SmartPipeline
+ * 无冷却期: WATCH 下检测到 close 立即切 ALERT，不延迟。
  */
 
 #ifndef LOW_POWER_PIPELINE_H
@@ -35,8 +36,7 @@ enum class PipelineState {
 
 struct ChannelPipelineState {
     PipelineState state = PipelineState::WATCH;
-    int alert_exit_counter = 0;
-    int64_t last_alert_end_time_ms = 0;
+    int64_t last_close_time_ms = 0;       // ALERT 下最后一次检测到 close 的时间戳
     int alert_count = 0;
     std::vector<Track> last_detections;
 };

@@ -35,8 +35,8 @@ A smart surveillance system that runs in low‑FPS standby mode and automaticall
   │  WATCH   │ ──────────────────▶   │  ALERT   │
   │ 值守     │                       │ 报警     │
   │ skip=10  │   ◀────────────────── │ skip=1   │
-  │ ~3 fps   │  no person for 15 fr  │ ~25 fps  │
-  └──────────┘   (with 3s cooldown)  └──────────┘
+  │ ~3 fps   │  no person for 2s     │ ~25 fps  │
+  └──────────┘                        └──────────┘
                                            │
                                      ┌─────┴─────┐
                                      │  Record   │
@@ -51,7 +51,7 @@ A smart surveillance system that runs in low‑FPS standby mode and automaticall
 
 - **WATCH** — Low‑FPS standby: skips frames, runs inference every 10th frame (~3 fps inference), minimizes NPU/power usage.
 - **ALERT** — Full‑FPS vigilance: runs inference on every frame, records video to MP4, analyzes behavior.
-- **Transition** — Triggered by person proximity (bounding box area > 12% of frame). Protected by hysteresis: 15‑frame hold + 3‑second cooldown.
+- **Transition** — Triggered by person proximity (bbox area > 12% of frame). WATCH→ALERT is immediate (no cooldown). ALERT→WATCH requires 2 seconds of no person detected (time‑based hysteresis).
 
 ---
 
@@ -246,8 +246,7 @@ camera1_url = assets/videos/channel1.mp4
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `proximity_area_ratio` | 0.12 | BBox area > 12% → "close" |
-| `alert_hold_frames` | 15 | Frames without person before exiting ALERT |
-| `alert_cooldown_sec` | 3.0 | Cooldown after ALERT → WATCH |
+| `alert_hold_time_ms` | 2000 | Ms without person before exiting ALERT (time‑based hysteresis) |
 | `watch_frame_skip` | 10 | Infer every 10th frame in WATCH |
 | `watch_frame_skip` | 10 | Infer every 10th frame in WATCH mode |
 | `enable_rtmp` | true | Enable RTMP streaming after alert |
@@ -319,7 +318,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
 
 **Low Power Detection** 是一个面向瑞芯微 **RK3588** 嵌入式平台的 C++ 智能监控管道。支持 4 路视频采集（RTSP 摄像头或本地 MP4 文件）、NPU 加速人体检测、自动告警录像 — 聚焦低功耗与模块化架构。
 
-**状态机**：WATCH（低帧率值守，每 10 帧推理一次）↔ ALERT（全帧率录像 + 行为分析），由 bbox 面积占比超过阈值触发，带防抖迟滞保护。
+**状态机**：WATCH（低帧率值守，每 10 帧推理一次，检测到人立刻切 ALERT）↔ ALERT（全帧率录像 + 行为分析，无人 2 秒后退出），基于时间防抖，无冷却期。
 
 ## 项目结构
 
@@ -346,7 +345,7 @@ low_power_detection/
 - **4 路独立采集**，支持 RTSP 摄像头和 MP4 文件两种模式
 - **RKNN NPU 推理**，利用 RK3588 三核 NPU
 - **MPP 硬件编解码**，H.264/H.265 低功耗
-- **WATCH/ALERT 双模式**，自动切换 + 冷却保护
+- **WATCH/ALERT 双模式**，WATCH→ALERT 立即切换，ALERT→WATCH 时间防抖 (2s)
 - **模块解耦**：采集、推理、推流独立线程，通过 `FrameBuffer` 通信
 - **文件配置**：`.config` 格式，无需重新编译
 

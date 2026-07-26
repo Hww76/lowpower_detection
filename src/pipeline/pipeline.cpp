@@ -113,18 +113,14 @@ void Pipeline::handleWatch(int channel, const InferResult& result) {
     auto& cs = channel_states_[channel];
     cs.last_detections = result.tracks;
 
+    // WATCH → ALERT: 有人靠近立刻切换，无冷却期
     bool any_close = false;
     for (const auto& kv : result.proximity_states) {
         if (kv.second.is_close) { any_close = true; break; }
     }
 
     if (any_close) {
-        auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        float cooldown_ms = config_.alert_cooldown_sec * 1000.0f;
-        if (now - cs.last_alert_end_time_ms > cooldown_ms) {
-            enterAlert(channel, result);
-        }
+        enterAlert(channel, result);
     }
 }
 
@@ -136,20 +132,27 @@ void Pipeline::handleAlert(int channel, const InferResult& result) {
         if (kv.second.is_close) { any_close = true; break; }
     }
 
-    if (any_close)
-        cs.alert_exit_counter = 0;
-    else {
-        cs.alert_exit_counter++;
-        if (cs.alert_exit_counter >= config_.alert_hold_frames)
-            exitAlert(channel, result);
+    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    if (any_close) {
+        // 还有人靠近，刷新时间戳
+        cs.last_close_time_ms = now_ms;
+    } else if (cs.last_close_time_ms > 0 &&
+               (now_ms - cs.last_close_time_ms) >= config_.alert_hold_time_ms) {
+        // 无人靠近超过 hold 时间 → 退出 ALERT
+        exitAlert(channel, result);
     }
 }
 
 void Pipeline::enterAlert(int channel, const InferResult& result) {
     auto& cs = channel_states_[channel];
     cs.state = PipelineState::ALERT;
-    cs.alert_exit_counter = 0;
     cs.alert_count++;
+
+    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    cs.last_close_time_ms = now_ms;  // 进入 ALERT 时即认为刚检测到 close
 
     LOG_INFO("========================================");
     LOG_INFO("[CH%d] WATCH → ALERT (第 %d 次触发)", channel, cs.alert_count);
@@ -169,15 +172,13 @@ void Pipeline::enterAlert(int channel, const InferResult& result) {
 void Pipeline::exitAlert(int channel, const InferResult& result) {
     auto& cs = channel_states_[channel];
     cs.state = PipelineState::WATCH;
-    cs.last_alert_end_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    cs.last_close_time_ms = 0;
 
     std::string saved_path = recorder_->stop(channel);
 
     LOG_INFO("========================================");
-    LOG_INFO("[CH%d] ALERT → WATCH", channel);
+    LOG_INFO("[CH%d] ALERT → WATCH (无人靠近超过 %dms)", channel, config_.alert_hold_time_ms);
     LOG_INFO("[CH%d] 录像已保存: %s", channel, saved_path.c_str());
-    LOG_INFO("[CH%d] 冷却 %.1fs", channel, config_.alert_cooldown_sec);
     LOG_INFO("========================================");
 
     // 提交推流任务

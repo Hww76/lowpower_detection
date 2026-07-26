@@ -84,8 +84,7 @@ public:
     int watch_frame_skip = 10;
     int alert_frame_skip = 1;
     float proximity_area_ratio = 0.12f;
-    int alert_hold_frames = 15;
-    float alert_cooldown_sec = 3.0f;
+    int alert_hold_time_ms = 2000;  // ALERT→WATCH: 无人靠近持续此时间后退出 (ms)
 
     // ================================================================
     // 录像

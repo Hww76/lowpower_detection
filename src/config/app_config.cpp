@@ -114,8 +114,7 @@ void AppConfig::setValue(const std::string& key, const std::string& value) {
     else if (key == "watch_frame_skip")     watch_frame_skip = std::atoi(value.c_str());
     else if (key == "alert_frame_skip")     alert_frame_skip = std::atoi(value.c_str());
     else if (key == "proximity_area_ratio") proximity_area_ratio = std::atof(value.c_str());
-    else if (key == "alert_hold_frames")    alert_hold_frames = std::atoi(value.c_str());
-    else if (key == "alert_cooldown_sec")   alert_cooldown_sec = std::atof(value.c_str());
+    else if (key == "alert_hold_time_ms")   alert_hold_time_ms = std::atoi(value.c_str());
     // ---- 录像 ----
     else if (key == "output_dir")           output_dir = value;
     else if (key == "output_fps")           output_fps = std::atoi(value.c_str());
@@ -211,8 +210,8 @@ void AppConfig::print() const {
     }
     LOG_INFO("Model: %s (size=%d, conf=%.2f, nms=%.2f)",
              model_path.c_str(), img_size, conf_threshold, nms_threshold);
-    LOG_INFO("Watch: skip=%d | Alert: skip=%d, hold=%d, cooldown=%.1fs",
-             watch_frame_skip, alert_frame_skip, alert_hold_frames, alert_cooldown_sec);
+    LOG_INFO("Watch: skip=%d | Alert: skip=%d, hold_time=%dms",
+             watch_frame_skip, alert_frame_skip, alert_hold_time_ms);
     LOG_INFO("Proximity: area_ratio=%.2f | Behavior: speed_thresh=%.4f",
              proximity_area_ratio, behavior_approach_speed_thresh);
     LOG_INFO("Record: %s/ %dx%d@%dfps",
