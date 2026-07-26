@@ -428,6 +428,16 @@ src/
 
 每个子目录包含 `README.md` 详细说明。
 
+## 关键特性
+
+    4 路独立采集，支持 RTSP 摄像头和 MP4 文件两种模式
+    RKNN NPU 推理，利用 RK3588 三核 NPU
+    MPP 硬件编解码，H.264/H.265 低功耗
+    WATCH/ALERT 双模式，WATCH→ALERT 立即切换，ALERT→WATCH 时间防抖 (2s)
+    模块解耦：采集、推理、推流独立线程，通过 FrameBuffer 通信
+    文件配置：.config 格式，无需重新编译
+
+
 ## 构建
 
 ```bash
