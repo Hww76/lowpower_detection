@@ -1,0 +1,35 @@
+# Build outputs
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+*.o
+*.obj
+*.exe
+low_power_detection
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python (old project)
+__pycache__/
+*.pyc
+
+# Models (too large, should be placed manually)
+models/*.rknn
+
+# Output clips
+clips/
+*.mp4
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Third-party libraries (symlinks to system paths)
+third_party/
