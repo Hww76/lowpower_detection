@@ -12,6 +12,7 @@
 
 namespace lpd {
 
+Tracker::Tracker() : config_{} {}
 Tracker::Tracker(const Config& cfg) : config_(cfg) {}
 
 void Tracker::reset() {

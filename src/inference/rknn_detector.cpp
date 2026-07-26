@@ -94,7 +94,7 @@ bool RknnDetector::init(const std::string& model_path, int npu_core,
         return false;
     }
     fprintf(stdout, "[RknnDetector] RKNN SDK: %s, API: %s\n",
-            version.sdk_version, version.api_version);
+            version.api_version, version.api_version);
 
     // 5. 查询输入输出信息
     ret = rknn_query(ctx_, RKNN_QUERY_IN_OUT_NUM, &io_num_, sizeof(io_num_));

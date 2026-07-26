@@ -198,10 +198,6 @@ std::string Recorder::stop() {
     return path;
 }
 
-bool Recorder::isRecording() const {
-    return is_recording_;
-}
-
 void Recorder::stopAll() {
     if (is_recording_) stop();
 }

@@ -22,7 +22,6 @@
 #include <cstring>
 
 #include "im2d.h"
-#include "rga_helper.h"  // for RgaDma32Buffer
 
 extern "C" {
 #include <libavutil/imgutils.h>

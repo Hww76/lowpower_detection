@@ -18,9 +18,9 @@
 struct AVFormatContext;
 struct AVStream;
 
-namespace lpd {
+#include "utils/mpp_encoder.h"
 
-class MppEncoder;
+namespace lpd {
 
 class Recorder {
 public:

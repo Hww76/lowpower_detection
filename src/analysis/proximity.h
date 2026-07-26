@@ -22,7 +22,8 @@ public:
         float area_ratio_threshold = 0.12f;  // 面积占比 > 此值 → 靠近
     };
 
-    explicit ProximityMonitor(const Config& cfg = Config());
+    ProximityMonitor();
+    explicit ProximityMonitor(const Config& cfg);
 
     /// 设置帧尺寸
     void setFrameSize(int w, int h);

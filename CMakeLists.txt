@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--allow-shlib-undefined")
 
 # 默认 Release，可通过 -DCMAKE_BUILD_TYPE=Debug 覆盖
 if(NOT CMAKE_BUILD_TYPE)
@@ -73,7 +74,10 @@ endif()
 if(NOT EXISTS "${OPENCV_PATH}/include/opencv4/opencv2/opencv.hpp")
     message(FATAL_ERROR "OpenCV not found at ${OPENCV_PATH}. Set OPENCV_ROOT or create third_party/opencv4-1/")
 endif()
-file(GLOB OPENCV_LIBS "${OPENCV_PATH}/lib/libopencv_*.so")
+file(GLOB OPENCV_LIBS "${OPENCV_PATH}/lib/libopencv_core.so")
+file(GLOB OPENCV_IMGPROC "${OPENCV_PATH}/lib/libopencv_imgproc.so")
+file(GLOB OPENCV_VIDEOIO "${OPENCV_PATH}/lib/libopencv_videoio.so")
+list(APPEND OPENCV_LIBS ${OPENCV_IMGPROC} ${OPENCV_VIDEOIO})
 
 # ================= 头文件路径 =================
 include_directories(

@@ -115,11 +115,13 @@ public:
     bool headless = true;
     int frame_buffer_size = 4;  // 每路缓冲帧数
 
-private:
+public:
     AppConfig() = default;
     ~AppConfig() = default;
-    AppConfig(const AppConfig&) = delete;
-    AppConfig& operator=(const AppConfig&) = delete;
+    AppConfig(const AppConfig&) = default;
+    AppConfig& operator=(const AppConfig&) = default;
+
+private:
 
     void parseLine(const std::string& line);
     void setValue(const std::string& key, const std::string& value);

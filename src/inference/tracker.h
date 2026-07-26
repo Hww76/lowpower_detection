@@ -30,7 +30,8 @@ public:
         float iou_threshold = 0.3f;    // IoU 匹配阈值
     };
 
-    explicit Tracker(const Config& cfg = Config());
+    Tracker();
+    explicit Tracker(const Config& cfg);
     ~Tracker() = default;
 
     /// 更新: 输入检测框列表，返回带 track_id 的结果

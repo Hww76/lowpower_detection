@@ -22,11 +22,10 @@
 #include <string>
 #include <atomic>
 
-namespace lpd {
+#include "capture/stream_loader.h"
+#include "capture/file_reader.h"
 
-// 前置声明
-class StreamLoader;
-class FileReader;
+namespace lpd {
 
 class CaptureManager {
 public:

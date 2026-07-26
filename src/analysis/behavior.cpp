@@ -19,6 +19,7 @@
 
 namespace lpd {
 
+BehaviorAnalyzer::BehaviorAnalyzer() : config_{} {}
 BehaviorAnalyzer::BehaviorAnalyzer(const Config& cfg) : config_(cfg) {}
 
 void BehaviorAnalyzer::reset() {

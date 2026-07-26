@@ -1,0 +1,77 @@
+================================================================
+2026-07-27 00:14 — 首次编译适配 (GCC 10.3 aarch64 交叉编译)
+================================================================
+
+目标: 使 lowpower_detection 项目在 GCC 10.3.1 / aarch64 交叉编译环境下成功编译
+
+修改内容:
+
+1. src/capture/stream_loader.cpp
+   - 删除重复且路径错误的 #include "rga_helper.h" (第25行)
+   - 该头文件已在第17行通过 "utils/rga_helper.h" 正确引入
+
+2. src/analysis/proximity.h + src/analysis/proximity.cpp
+   - GCC 10 C++17 bug: 嵌套 struct Config 的默认成员初始化器无法在
+     默认参数 "= Config()" 中使用
+   - 修复: 拆分为 ProximityMonitor() 默认构造函数 + 带参构造函数
+   - 对应 .cpp 中添加默认构造函数实现 ProximityMonitor::ProximityMonitor() : config_{} {}
+
+3. src/analysis/behavior.h + src/analysis/behavior.cpp
+   - 同上 GCC 10 兼容性修复
+   - 拆分为 BehaviorAnalyzer() + BehaviorAnalyzer(const Config& cfg)
+
+4. src/inference/tracker.h + src/inference/tracker.cpp
+   - 同上 GCC 10 兼容性修复
+   - 拆分为 Tracker() + Tracker(const Config& cfg)
+
+5. src/config/app_config.h
+   - AppConfig() / ~AppConfig() / 拷贝构造 / 拷贝赋值 原为 private/delete
+   - Pipeline 和 InferenceEngine 存储 AppConfig 值成员，需要可访问的
+     构造函数和赋值运算符
+   - 修复: 全部改为 public default
+
+6. src/inference/rknn_detector.cpp
+   - rknn_sdk_version 结构体没有 sdk_version 字段，只有 api_version
+   - 修复: version.sdk_version → version.api_version
+
+7. src/recording/recorder.cpp
+   - isRecording() 在 recorder.h:47 已有 inline 定义，.cpp 中重复定义
+   - 修复: 删除 .cpp 中的 out-of-line 定义
+
+8. src/utils/rga_helper.cpp
+   - rga_format_t 类型在 RGA SDK 中不存在，实际格式类型为 int (RK_FORMAT_*)
+   - 修复: rga_format_t → int
+   - cv::COLOR_BGR2RGB 与 cv::COLOR_RGB2BGR 在 OpenCV 中值相同(=4)，
+     导致 switch 重复 case
+   - 修复: 移除 COLOR_RGB2BGR case (代码中仅使用 COLOR_BGR2RGB)
+
+9. src/capture/capture_manager.h
+   - unique_ptr<StreamLoader> / unique_ptr<FileReader> + 前向声明
+     导致 ~unique_ptr 无法实例化 (incomplete type)
+   - 修复: 将前向声明替换为 #include "capture/stream_loader.h"
+     和 #include "capture/file_reader.h"
+   - 注意: include 必须放在 namespace lpd {} 外部，否则导致
+     lpd::lpd::StreamLoader 双重命名空间嵌套
+
+10. src/streaming/stream_pusher.h
+    - unique_ptr<MppEncoder> + 前向声明 → incomplete type
+    - 修复: 替换为 #include "utils/mpp_encoder.h"
+
+11. src/capture/stream_loader.h
+    - unique_ptr<MppDecoder> + 前向声明 → incomplete type
+    - 修复: 替换为 #include "utils/mpp_decoder.h"
+
+12. src/recording/recorder.h
+    - unique_ptr<MppEncoder> + 前向声明 → incomplete type
+    - 修复: 替换为 #include "utils/mpp_encoder.h"
+
+13. CMakeLists.txt
+    - 链接优化: file(GLOB OPENCV_LIBS "libopencv_*.so") 会引入所有
+      OpenCV 模块，其中 highgui/imgcodecs 等需要 GTK/libjpeg/libpng
+      等目标系统库，导致大量 undefined reference
+    - 修复: 只链接实际使用的 core / imgproc / videoio 三个模块
+    - 添加链接标志: -Wl,--allow-shlib-undefined 允许共享库中的
+      未定义符号在运行时解析 (交叉编译环境缺少完整 sysroot)
+
+结果: 编译 + 链接成功，生成 ARM aarch64 ELF 可执行文件
+      产物: build/low_power_detection (200KB)

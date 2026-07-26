@@ -33,10 +33,9 @@ extern "C" {
 #include <libavutil/imgutils.h>
 }
 
-namespace lpd {
+#include "utils/mpp_decoder.h"
 
-// 前置声明
-class MppDecoder;
+namespace lpd {
 
 class StreamLoader {
 public:

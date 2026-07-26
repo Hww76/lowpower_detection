@@ -31,7 +31,8 @@ public:
         float approach_speed_threshold = 0.002f;  // 靠近速度阈值
     };
 
-    explicit BehaviorAnalyzer(const Config& cfg = Config());
+    BehaviorAnalyzer();
+    explicit BehaviorAnalyzer(const Config& cfg);
 
     /// 对所有活跃 track 进行行为分析
     /// @return dict[track_id, BehaviorResult]

@@ -27,10 +27,9 @@ extern "C" {
 #include <libavformat/avformat.h>
 }
 
-namespace lpd {
+#include "utils/mpp_encoder.h"
 
-// 前置声明
-class MppEncoder;
+namespace lpd {
 
 class StreamPusher {
 public:

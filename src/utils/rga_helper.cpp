@@ -129,13 +129,10 @@ bool RgaHelper::cvtColor(const cv::Mat& src, cv::Mat& dst, int conversion) {
         const_cast<void*>(static_cast<const void*>(src.data)),
         src.cols, src.rows, RK_FORMAT_BGR_888);
 
-    rga_format_t dst_format;
+    int dst_format;
     switch (conversion) {
         case cv::COLOR_BGR2RGB:
             dst_format = RK_FORMAT_RGB_888;
-            break;
-        case cv::COLOR_RGB2BGR:
-            dst_format = RK_FORMAT_BGR_888;
             break;
         default:
             return false;  // 不支持的转换

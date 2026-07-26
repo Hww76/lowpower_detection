@@ -13,6 +13,7 @@
 
 namespace lpd {
 
+ProximityMonitor::ProximityMonitor() : config_{} {}
 ProximityMonitor::ProximityMonitor(const Config& cfg) : config_(cfg) {}
 
 void ProximityMonitor::setFrameSize(int w, int h) {
