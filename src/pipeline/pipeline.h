@@ -49,7 +49,7 @@ public:
     /// 测试接口: 查询 ALERT 触发次数和生成的录像文件
     int getAlertCount() const { return alert_count_; }
     PipelineState getState() const { return state_; }
-    const std::vector<std::string>& getAlertFiles() const { return alert_files_;
+    const std::vector<std::string>& getAlertFiles() const { return alert_files_; }
 
 private:
     /// 接收推理结果回调

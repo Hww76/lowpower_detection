@@ -98,7 +98,6 @@ file(GLOB_RECURSE SRC_SOURCES
 )
 
 set(LPD_ALL_SOURCES
-    ${PROJECT_SRC_DIR}/main.cpp
     ${SRC_SOURCES}
 )
 
