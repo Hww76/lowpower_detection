@@ -134,6 +134,15 @@ set_target_properties(low_power_detection PROPERTIES
     INSTALL_RPATH "${FFMPEG_PATH}/lib;${OPENCV_PATH}/lib;${RKNN_PATH}/lib;${MPP_PATH}/lib;${RGA_PATH}/lib"
 )
 
+# ================= 测试 =================
+option(BUILD_TESTS "Build module tests" OFF)
+if(BUILD_TESTS)
+    message(STATUS "Tests: ENABLED")
+    add_subdirectory(test)
+else()
+    message(STATUS "Tests: disabled (use -DBUILD_TESTS=ON to enable)")
+endif()
+
 # ================= 安装 =================
 install(TARGETS low_power_detection DESTINATION bin)
 install(FILES default.config DESTINATION etc/low_power_detection)

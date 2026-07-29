@@ -3,7 +3,8 @@
  * @brief RGA 硬件加速封装实现
  *
  * RGA 操作优先，失败自动回退 OpenCV。
- * DMA32 缓冲区用于 RGA 目标端，免 CPU 拷贝后再复制开销。
+ * 源端和目标端均使用 DMA32 缓冲区，走 DMA→DMA 路径，
+ * 避免堆内存 virtualaddr 导入导致的 IOMMU 映射泄漏。
  */
 
 #include "rga_helper.h"
@@ -92,16 +93,26 @@ RgaHelper::RgaHelper() {
 bool RgaHelper::resize(const cv::Mat& src, cv::Mat& dst) {
     if (!available_ || src.empty()) return false;
 
-    const size_t bytes = static_cast<size_t>(dst.cols) * dst.rows * dst.channels();
-    if (!resizeBuffer(bytes).ensure(bytes))
-        return false;
+    const size_t src_bytes = static_cast<size_t>(src.cols) * src.rows * src.channels();
+    const size_t dst_bytes = static_cast<size_t>(dst.cols) * dst.rows * dst.channels();
 
-    rga_buffer_t src_buf = wrapbuffer_virtualaddr(
-        const_cast<void*>(static_cast<const void*>(src.data)),
-        src.cols, src.rows, RK_FORMAT_BGR_888);
-    rga_buffer_t dst_buf = wrapbuffer_virtualaddr(
-        resizeBuffer(bytes).data(),
-        dst.cols, dst.rows, RK_FORMAT_BGR_888);
+    // 源和目标都用 DMA32 缓冲区，走 DMA→DMA 路径
+    // 避免 wrapbuffer_virtualaddr 对堆内存创建 IOMMU 映射导致的句柄泄漏
+    if (!srcBuffer(src_bytes).ensure(src_bytes)) return false;
+    if (!resizeBuffer(dst_bytes).ensure(dst_bytes)) return false;
+
+    // CPU 拷贝 源 → DMA（一次性，后续 RGA 操作仅在 DMA 缓冲区之间）
+    std::memcpy(srcBuffer(src_bytes).data(), src.data, src_bytes);
+
+    // 使用带 stride 的 API — DMA 内存 stride == width（无 padding）
+    rga_buffer_t src_buf = wrapbuffer_virtualaddr_t(
+        srcBuffer(src_bytes).data(),
+        src.cols, src.rows, src.cols, src.rows,
+        RK_FORMAT_BGR_888);
+    rga_buffer_t dst_buf = wrapbuffer_virtualaddr_t(
+        resizeBuffer(dst_bytes).data(),
+        dst.cols, dst.rows, dst.cols, dst.rows,
+        RK_FORMAT_BGR_888);
 
     IM_STATUS st = imresize(src_buf, dst_buf);
     if (st != IM_STATUS_SUCCESS) {
@@ -112,23 +123,25 @@ bool RgaHelper::resize(const cv::Mat& src, cv::Mat& dst) {
     }
 
     // DMA → dst Mat
-    dma_sync_device_to_cpu(resizeBuffer(bytes).fd());
-    std::memcpy(dst.data, resizeBuffer(bytes).data(), bytes);
+    dma_sync_device_to_cpu(resizeBuffer(dst_bytes).fd());
+    std::memcpy(dst.data, resizeBuffer(dst_bytes).data(), dst_bytes);
     return true;
 }
 
 bool RgaHelper::cvtColor(const cv::Mat& src, cv::Mat& dst, int conversion) {
     if (!available_ || src.empty()) return false;
 
-    const size_t bytes = static_cast<size_t>(dst.cols) * dst.rows * dst.channels();
-    if (!cvtBuffer(bytes).ensure(bytes))
-        return false;
+    const size_t src_bytes = static_cast<size_t>(src.cols) * src.rows * src.channels();
+    const size_t dst_bytes = static_cast<size_t>(dst.cols) * dst.rows * dst.channels();
 
-    // 确定 RGA 格式
-    rga_buffer_t src_buf = wrapbuffer_virtualaddr(
-        const_cast<void*>(static_cast<const void*>(src.data)),
-        src.cols, src.rows, RK_FORMAT_BGR_888);
+    // 源和目标都用 DMA32 缓冲区，走 DMA→DMA 路径
+    if (!srcBuffer(src_bytes).ensure(src_bytes)) return false;
+    if (!cvtBuffer(dst_bytes).ensure(dst_bytes)) return false;
 
+    // CPU 拷贝 源 → DMA
+    std::memcpy(srcBuffer(src_bytes).data(), src.data, src_bytes);
+
+    // 确定 RGA 目标格式
     int dst_format;
     switch (conversion) {
         case cv::COLOR_BGR2RGB:
@@ -138,9 +151,14 @@ bool RgaHelper::cvtColor(const cv::Mat& src, cv::Mat& dst, int conversion) {
             return false;  // 不支持的转换
     }
 
-    rga_buffer_t dst_buf = wrapbuffer_virtualaddr(
-        cvtBuffer(bytes).data(),
-        dst.cols, dst.rows, dst_format);
+    rga_buffer_t src_buf = wrapbuffer_virtualaddr_t(
+        srcBuffer(src_bytes).data(),
+        src.cols, src.rows, src.cols, src.rows,
+        RK_FORMAT_BGR_888);
+    rga_buffer_t dst_buf = wrapbuffer_virtualaddr_t(
+        cvtBuffer(dst_bytes).data(),
+        dst.cols, dst.rows, dst.cols, dst.rows,
+        dst_format);
 
     IM_STATUS st = imcvtcolor(src_buf, dst_buf,
                                RK_FORMAT_BGR_888, dst_format,
@@ -152,9 +170,15 @@ bool RgaHelper::cvtColor(const cv::Mat& src, cv::Mat& dst, int conversion) {
         return false;
     }
 
-    dma_sync_device_to_cpu(cvtBuffer(bytes).fd());
-    std::memcpy(dst.data, cvtBuffer(bytes).data(), bytes);
+    dma_sync_device_to_cpu(cvtBuffer(dst_bytes).fd());
+    std::memcpy(dst.data, cvtBuffer(dst_bytes).data(), dst_bytes);
     return true;
+}
+
+RgaDma32Buffer& RgaHelper::srcBuffer(size_t bytes) {
+    static thread_local RgaDma32Buffer buf;
+    buf.ensure(bytes);
+    return buf;
 }
 
 RgaDma32Buffer& RgaHelper::resizeBuffer(size_t bytes) {

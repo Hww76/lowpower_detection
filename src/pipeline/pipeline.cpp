@@ -170,6 +170,11 @@ void Pipeline::exitAlert() {
 
     std::string saved_path = recorder_->stop();
 
+    // 记录生成的录像文件 (供测试查询)
+    if (!saved_path.empty()) {
+        alert_files_.push_back(saved_path);
+    }
+
     LOG_INFO("========================================");
     LOG_INFO("ALERT → WATCH");
     LOG_INFO("录像已保存: %s", saved_path.c_str());

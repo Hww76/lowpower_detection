@@ -359,6 +359,65 @@ make -j$(nproc)
 
 ---
 
+## Testing
+
+> Module tests · Stress tests · Hyperparameter sweep — all run on the RK3588 device (not cross‑compiled).
+
+### Build Tests
+
+```bash
+cd build
+cmake .. -DBUILD_TESTS=ON
+make -j$(nproc)
+```
+
+Seven test targets will be built under `build/test/`.
+
+### Module Tests
+
+Verify individual modules in isolation.
+
+| Test | What It Covers |
+|------|---------------|
+| `./test_capture <mp4> [frames]` | FileReader: open, read N frames, loop, stop |
+| `./test_encoder [w] [h] [frames] [kbps]` | MppEncoder: init, encode, header, error handling |
+| `./test_inference <model.rknn> [mp4] [frames]` | RknnDetector: model load, single‑frame infer, latency stats |
+| `./test_recorder [frames] [w] [h]` | Recorder: init, start/write/stop cycle, repeated cycles |
+
+### Stress Tests
+
+Sustained load to validate throughput and resource stability.
+
+| Test | What It Covers |
+|------|---------------|
+| `./test_capture_stress <mp4> [ch] [sec]` | N‑channel concurrent FileReader read, frame integrity, actual FPS vs target |
+| `./test_encoder_stress [n] [w] [h] [kbps]` | MppEncoder sustained 1000+ frame encode, latency distribution (p50/p95/p99), GOP, bitrate |
+
+### Hyperparameter Sweep
+
+Cartesian‑product traversal of detection thresholds to find the optimal parameter set for a given MP4 input.
+
+```bash
+./test_param_sweep <mp4_file> [max_combinations]
+```
+
+**Swept parameters:**
+
+| Parameter | Values | Count |
+|-----------|--------|-------|
+| `conf_threshold` | 0.20, 0.30, 0.40, 0.50 | 4 |
+| `proximity_area_ratio` | 0.05, 0.08, 0.12, 0.15, 0.20 | 5 |
+| `watch_frame_skip` | 5, 10, 15 | 3 |
+| `nms_threshold` | 0.30, 0.45, 0.60 | 3 |
+
+Total: **72 combinations** (~24 minutes for a 15‑second video).
+
+**Outputs:**
+- `param_sweep_log.csv` — per‑combination row: parameters, `alert_triggered` (YES/NO), alert count, generated video file list, run duration
+- Console summary — alert rate grouped by each parameter + top‑5 easiest‑to‑trigger combos
+
+---
+
 ## Roadmap
 
 - [x] Project skeleton & architecture design
@@ -446,6 +505,63 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j$(nproc)
 ./lowpower_detection -c ../default.config
 ```
+
+## 测试
+
+> 模块测试 · 压力测试 · 超参数扫描 — 全部在 RK3588 设备上运行。
+
+### 编译测试
+
+```bash
+cd build
+cmake .. -DBUILD_TESTS=ON
+make -j$(nproc)
+```
+
+会在 `build/test/` 下生成 7 个测试可执行文件。
+
+### 模块测试
+
+验证各模块独立功能。
+
+| 测试命令 | 覆盖内容 |
+|---------|---------|
+| `./test_capture <mp4> [帧数]` | FileReader: 打开文件、读取帧、循环播放、停止 |
+| `./test_encoder [宽] [高] [帧数] [码率]` | MppEncoder: 初始化、编码、SPS/PPS 头、错误处理 |
+| `./test_inference <模型> [mp4] [帧数]` | RknnDetector: 模型加载、单帧推理、延迟统计 |
+| `./test_recorder [帧数] [宽] [高]` | Recorder: 初始化、录制周期、重复循环、防护 |
+
+### 压力测试
+
+持续负载以验证吞吐量和资源稳定性。
+
+| 测试命令 | 覆盖内容 |
+|---------|---------|
+| `./test_capture_stress <mp4> [路数] [秒]` | N 路 FileReader 并发读取、帧完整性、实际帧率 |
+| `./test_encoder_stress [帧数] [宽] [高] [码率]` | MppEncoder 持续编码 1000+ 帧、延迟分布 (p50/p95/p99)、GOP、码率 |
+
+### 超参数扫描
+
+笛卡尔积遍历检测阈值，为给定 MP4 输入找到最优参数组合。
+
+```bash
+./test_param_sweep <mp4文件> [最大组合数]
+```
+
+**扫描参数：**
+
+| 参数 | 值 | 数量 |
+|------|-----|------|
+| `conf_threshold` | 0.20, 0.30, 0.40, 0.50 | 4 |
+| `proximity_area_ratio` | 0.05, 0.08, 0.12, 0.15, 0.20 | 5 |
+| `watch_frame_skip` | 5, 10, 15 | 3 |
+| `nms_threshold` | 0.30, 0.45, 0.60 | 3 |
+
+共 **72 种组合**（15 秒视频约需 24 分钟）。
+
+**输出：**
+- `param_sweep_log.csv` — 每行一个组合: 参数值、`alert_triggered` (YES/NO)、ALERT 次数、生成的录像文件列表、运行时长
+- 终端摘要 — 按各参数分组统计 ALERT 触发率 + Top‑5 最易触发组合
 
 ## 许可证
 

@@ -62,7 +62,8 @@ public:
     /// @param conversion  cv::COLOR_* 风格: COLOR_BGR2RGB / COLOR_RGB2BGR
     bool cvtColor(const cv::Mat& src, cv::Mat& dst, int conversion);
 
-    /// 预分配线程局部 DMA 缓冲区
+    /// 预分配线程局部 DMA 缓冲区（源端 + 目标端）
+    RgaDma32Buffer& srcBuffer(size_t bytes);
     RgaDma32Buffer& resizeBuffer(size_t bytes);
     RgaDma32Buffer& cvtBuffer(size_t bytes);
 

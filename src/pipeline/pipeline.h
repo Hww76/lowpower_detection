@@ -46,6 +46,11 @@ public:
     void run();
     void printStats() const;
 
+    /// 测试接口: 查询 ALERT 触发次数和生成的录像文件
+    int getAlertCount() const { return alert_count_; }
+    PipelineState getState() const { return state_; }
+    const std::vector<std::string>& getAlertFiles() const { return alert_files_;
+
 private:
     /// 接收推理结果回调
     void onInferResult(const InferResult& result);
@@ -76,6 +81,7 @@ private:
     PipelineState state_ = PipelineState::WATCH;
     int64_t last_close_time_ms_ = 0;
     int alert_count_ = 0;
+    std::vector<std::string> alert_files_;  // 已生成的录像文件列表
 
     // 每路最新帧 (640×640 带框 BGR)
     std::array<cv::Mat, 4> latest_frames_;

@@ -1,4 +1,55 @@
 ================================================================
+2026-07-29 19:30 — 扩展 test/ 目录: 模块测试 + 压力测试 + 超参数扫描
+================================================================
+
+新增 test/:
+  模块测试:
+    test_inference.cpp      — RknnDetector 单帧推理 (合成图 + 真实MP4帧 + 延迟统计)
+    test_recorder.cpp       — Recorder 录制生命周期 (初始化/写入/停止/循环)
+  压力测试:
+    test_capture_stress.cpp — N路 FileReader 并发读取 (帧完整性/帧率/超时)
+    test_encoder_stress.cpp — MppEncoder 持续编码 1000+帧 (延迟分布/码率/GOP)
+  超参数扫描:
+    test_param_sweep.cpp    — 笛卡尔积遍历 (conf×proximity×skip×nms, 72组合)
+                              输出 param_sweep_log.csv + 分组摘要
+
+修改:
+  pipeline.h/cpp             — +getAlertCount() +getAlertFiles() 测试接口
+  CMakeLists.txt             — +BUILD_TESTS option + add_subdirectory(test)
+  test/CMakeLists.txt        — 统一 add_lpd_test 宏, 7 个测试目标
+
+================================================================
+2026-07-29 19:00 — 新增 test/ 模块测试目录
+================================================================
+
+新增:
+  test/
+    CMakeLists.txt          — 测试构建 (独立于主可执行文件)
+    test_common.hpp         — 轻量测试工具 (断言宏, 计时器, 无外部依赖)
+    test_capture.cpp        — FileReader 模块测试 (打开/读取/循环/停止)
+    test_encoder.cpp        — MppEncoder 模块测试 (初始化/编码/头信息/错误处理)
+
+构建: cd build && cmake .. -DBUILD_TESTS=ON && make -j$(nproc)
+运行: ./test_capture <mp4_file> [frame_count]
+      ./test_encoder [width] [height] [frames] [bitrate]
+
+CMakeLists.txt: 添加 BUILD_TESTS option + add_subdirectory(test)
+
+================================================================
+2026-07-29 18:30 — 修复 RGA imresize 4路MP4泄漏
+================================================================
+
+问题: 4路MP4输入时 RGA imresize 返回 -1（1路正常）
+根因: RgaHelper::resize()/cvtColor() 对堆内存 cv::Mat::data 调用
+      wrapbuffer_virtualaddr()，每次创建新 IOMMU 映射且不释放，
+      4路时泄漏速度×4，约14秒耗尽驱动句柄池
+修复: 源帧先 memcpy 到 DMA32 缓冲区，再执行 DMA→DMA RGA 操作，
+      消除堆内存虚拟地址导入
+修改: src/utils/rga_helper.h (+srcBuffer), src/utils/rga_helper.cpp
+      (resize/cvtColor 重写为 DMA→DMA 路径 + 新增 srcBuffer)
+详见: problem/rga-imresize-leak/2026-07-29.md
+
+================================================================
 2026-07-27 00:14 — 首次编译适配 (GCC 10.3 aarch64 交叉编译)
 ================================================================
 
