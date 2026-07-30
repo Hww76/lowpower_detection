@@ -46,10 +46,14 @@ public:
     void run();
     void printStats() const;
 
-    /// 测试接口: 查询 ALERT 触发次数和生成的录像文件
+    /// 测试接口: 查询 ALERT 触发次数、生成录像和诊断统计
     int getAlertCount() const { return alert_count_; }
     PipelineState getState() const { return state_; }
     const std::vector<std::string>& getAlertFiles() const { return alert_files_; }
+    int getInferResultCount() const { return infer_result_count_; }
+    int getTrackFrameCount() const { return track_frame_count_; }
+    int getCloseFrameCount() const { return close_frame_count_; }
+    float getMaxAreaRatio() const { return max_area_ratio_; }
 
 private:
     /// 接收推理结果回调
@@ -89,6 +93,12 @@ private:
 
     // 跳帧计数器 (WATCH 模式)
     int watch_frame_count_ = 0;
+
+    // 测试诊断统计
+    int infer_result_count_ = 0;
+    int track_frame_count_ = 0;
+    int close_frame_count_ = 0;
+    float max_area_ratio_ = 0.0f;
 
     bool running_ = false;
     int channel_count_ = 0;

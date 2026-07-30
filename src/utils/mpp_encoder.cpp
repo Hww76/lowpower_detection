@@ -6,7 +6,8 @@
  */
 
 #include "mpp_encoder.h"
-#include "rga_helper.h"
+#include "dma_alloc.h"
+#include "im2d.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,9 +17,128 @@
 
 #include <opencv2/opencv.hpp>
 #include <opencv2/imgproc.hpp>
-#include "im2d.h"
 
 namespace lpd {
+
+static int align16(int v) {
+    return (v + 15) & ~15;
+}
+
+class DmaBuffer {
+public:
+    DmaBuffer() = default;
+    ~DmaBuffer() { release(); }
+
+    DmaBuffer(const DmaBuffer&) = delete;
+    DmaBuffer& operator=(const DmaBuffer&) = delete;
+
+    bool ensure(size_t bytes) {
+        if (bytes == 0) return false;
+        if (va_ && size_ >= bytes && handle_ > 0) return true;
+        release();
+
+        int ret = dma_buf_alloc(DMA_HEAP_DMA32_UNCACHED_PATH, bytes, &fd_, &va_);
+        if (ret < 0 || fd_ < 0 || !va_) {
+            fd_ = -1;
+            va_ = nullptr;
+            size_ = 0;
+            return false;
+        }
+
+        handle_ = importbuffer_fd(fd_, static_cast<int>(bytes));
+        if (handle_ == 0) {
+            dma_buf_free(bytes, &fd_, va_);
+            fd_ = -1;
+            va_ = nullptr;
+            size_ = 0;
+            return false;
+        }
+
+        size_ = bytes;
+        return true;
+    }
+
+    void release() {
+        if (handle_ > 0) {
+            releasebuffer_handle(handle_);
+            handle_ = 0;
+        }
+        if (va_ && fd_ >= 0) {
+            dma_buf_free(size_, &fd_, va_);
+        }
+        va_ = nullptr;
+        fd_ = -1;
+        size_ = 0;
+    }
+
+    void* data() { return va_; }
+    const void* data() const { return va_; }
+    int fd() const { return fd_; }
+    rga_buffer_handle_t handle() const { return handle_; }
+
+private:
+    int fd_ = -1;
+    void* va_ = nullptr;
+    size_t size_ = 0;
+    rga_buffer_handle_t handle_ = 0;
+};
+
+static void copyMatToDmaPadded(const cv::Mat& src, void* dst, int wstride, int channels) {
+    auto* out = static_cast<unsigned char*>(dst);
+    const size_t row_bytes = static_cast<size_t>(src.cols) * channels;
+    const size_t stride_bytes = static_cast<size_t>(wstride) * channels;
+    for (int y = 0; y < src.rows; ++y) {
+        std::memcpy(out + y * stride_bytes, src.ptr(y), row_bytes);
+        if (stride_bytes > row_bytes) {
+            std::memset(out + y * stride_bytes + row_bytes, 0, stride_bytes - row_bytes);
+        }
+    }
+}
+
+static void copyDmaPaddedToMat(const void* src, cv::Mat& dst, int wstride, int channels) {
+    const auto* in = static_cast<const unsigned char*>(src);
+    const size_t row_bytes = static_cast<size_t>(dst.cols) * channels;
+    const size_t stride_bytes = static_cast<size_t>(wstride) * channels;
+    for (int y = 0; y < dst.rows; ++y) {
+        std::memcpy(dst.ptr(y), in + y * stride_bytes, row_bytes);
+    }
+}
+
+static void copyYuv420PFromDmaToLinear(const void* src,
+                                       uint8_t* dst,
+                                       int width,
+                                       int height,
+                                       int y_stride,
+                                       int uv_stride) {
+    const auto* in = static_cast<const unsigned char*>(src);
+    unsigned char* out = dst;
+
+    const size_t y_copy_bytes = static_cast<size_t>(width);
+    for (int y = 0; y < height; ++y) {
+        std::memcpy(out + static_cast<size_t>(y) * width,
+                    in + static_cast<size_t>(y) * y_stride,
+                    y_copy_bytes);
+    }
+
+    const size_t y_plane_size = static_cast<size_t>(y_stride) * height;
+    const int chroma_h = height / 2;
+    const int chroma_w = width / 2;
+    const size_t uv_copy_bytes = static_cast<size_t>(chroma_w);
+
+    const auto* u_src = in + y_plane_size;
+    const auto* v_src = u_src + static_cast<size_t>(uv_stride) * chroma_h;
+    auto* u_dst = out + static_cast<size_t>(width) * height;
+    auto* v_dst = u_dst + static_cast<size_t>(chroma_w) * chroma_h;
+
+    for (int y = 0; y < chroma_h; ++y) {
+        std::memcpy(u_dst + static_cast<size_t>(y) * chroma_w,
+                    u_src + static_cast<size_t>(y) * uv_stride,
+                    uv_copy_bytes);
+        std::memcpy(v_dst + static_cast<size_t>(y) * chroma_w,
+                    v_src + static_cast<size_t>(y) * uv_stride,
+                    uv_copy_bytes);
+    }
+}
 
 MppEncoder::MppEncoder() = default;
 
@@ -143,24 +263,55 @@ int MppEncoder::encodeFrame(uint8_t* bgr_data, int width, int height,
         return -1;
     }
 
-    // RGA BGR→YUV420P (硬件加速), fallback OpenCV
     bool rga_ok = false;
-    RgaHelper& rga = RgaHelper::get();
-    if (rga.isAvailable()) {
-        int wstride_pix = (bgr_stride > 0) ? (bgr_stride / 3) : width;
-        int hstride_pix = height;
-        rga_buffer_t src_buf = wrapbuffer_virtualaddr_t(
-            bgr_data, width, height, wstride_pix, hstride_pix, RK_FORMAT_BGR_888);
-        rga_buffer_t dst_buf = wrapbuffer_virtualaddr_t(
-            yuv_buffer_, width, height, width, height, RK_FORMAT_YCbCr_420_P);
-        IM_STATUS st = imcvtcolor(src_buf, dst_buf,
-                                   RK_FORMAT_BGR_888, RK_FORMAT_YCbCr_420_P,
-                                   IM_COLOR_SPACE_DEFAULT);
-        rga_ok = (st == IM_STATUS_SUCCESS);
-        if (!rga_ok) {
-            static int log_count = 0;
-            if (log_count++ < 3)
-                fprintf(stderr, "[MppEncoder] RGA BGR→YUV failed (%d), fallback OpenCV\n", (int)st);
+
+    // RGA BGR→YUV420P：使用 DMA32 buffer + handle，避免 wrapbuffer_virtualaddr_t
+    // 在 RK3588 上触发 RGA_MMU unsupported memory larger than 4G。
+    const int src_wstride = align16(width);
+    const int dst_y_stride = align16(width);
+    const int dst_uv_stride = align16(width / 2);
+    const size_t src_bytes = static_cast<size_t>(src_wstride) * height * 3;
+    const size_t dst_bytes = static_cast<size_t>(dst_y_stride) * height +
+                             static_cast<size_t>(dst_uv_stride) * (height / 2) * 2;
+
+    static thread_local DmaBuffer src_dma;
+    static thread_local DmaBuffer dst_dma;
+
+    if (src_dma.ensure(src_bytes) && dst_dma.ensure(dst_bytes)) {
+        int row_stride = (bgr_stride > 0) ? bgr_stride : (width * 3);
+        cv::Mat bgr(height, width, CV_8UC3, bgr_data, row_stride);
+        copyMatToDmaPadded(bgr, src_dma.data(), src_wstride, 3);
+        dma_sync_cpu_to_device(src_dma.fd());
+
+        rga_buffer_t src_buf = wrapbuffer_handle_t(
+            src_dma.handle(), width, height, src_wstride, height, RK_FORMAT_BGR_888);
+        rga_buffer_t dst_buf = wrapbuffer_handle_t(
+            dst_dma.handle(), width, height, dst_y_stride, height, RK_FORMAT_YCbCr_420_P);
+
+        IM_STATUS check = imcheck(src_buf, dst_buf, {}, {}, IM_COLOR_SPACE_DEFAULT);
+        if (check == IM_STATUS_NOERROR || check == IM_STATUS_SUCCESS) {
+            IM_STATUS st = imcvtcolor(src_buf, dst_buf,
+                                      RK_FORMAT_BGR_888, RK_FORMAT_YCbCr_420_P,
+                                      IM_COLOR_SPACE_DEFAULT);
+            rga_ok = (st == IM_STATUS_SUCCESS);
+            if (!rga_ok) {
+                static int log_count = 0;
+                if (log_count++ < 3) {
+                    fprintf(stderr, "[MppEncoder] RGA BGR→YUV failed (%d), fallback OpenCV\n", (int)st);
+                }
+            }
+        } else {
+            static int check_log_count = 0;
+            if (check_log_count++ < 3) {
+                fprintf(stderr, "[MppEncoder] RGA BGR→YUV check failed (%d): %s, fallback OpenCV\n",
+                        (int)check, imStrError_t(check));
+            }
+        }
+
+        if (rga_ok) {
+            dma_sync_device_to_cpu(dst_dma.fd());
+            copyYuv420PFromDmaToLinear(dst_dma.data(), yuv_buffer_, width, height,
+                                       dst_y_stride, dst_uv_stride);
         }
     }
 

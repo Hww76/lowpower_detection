@@ -77,6 +77,9 @@ void Pipeline::stop() {
     running_ = false;
     LOG_INFO("Pipeline 停止中...");
     if (inference_)     inference_->stop();
+    if (state_ == PipelineState::ALERT && recorder_ && recorder_->isRecording()) {
+        exitAlert();
+    }
     if (capture_)       capture_->stopAll();
     if (recorder_)      recorder_->stopAll();
     if (stream_pusher_) stream_pusher_->stop();
@@ -104,6 +107,18 @@ void Pipeline::printStats() const {
 void Pipeline::onInferResult(const InferResult& result) {
     int ch = result.channel_id;
     if (ch < 0 || ch >= 4) return;
+
+    infer_result_count_++;
+    if (!result.tracks.empty()) track_frame_count_++;
+    for (const auto& kv : result.proximity_states) {
+        if (kv.second.area_ratio > max_area_ratio_) {
+            max_area_ratio_ = kv.second.area_ratio;
+        }
+        if (kv.second.is_close) {
+            close_frame_count_++;
+            break;
+        }
+    }
 
     // 存储最新帧
     if (!result.frame.empty()) {

@@ -194,7 +194,8 @@ DetectResult RknnDetector::infer(const cv::Mat& bgr_image) {
     rknn_output* rk_outputs = new rknn_output[io_num_.n_output];
     memset(rk_outputs, 0, io_num_.n_output * sizeof(rknn_output));
     for (uint32_t i = 0; i < io_num_.n_output; i++) {
-        rk_outputs[i].want_float = 0;
+        // 取 float 输出，避免手动反量化和输出 tensor 类型不一致导致后处理全 0。
+        rk_outputs[i].want_float = 1;
     }
 
     ret = rknn_outputs_get(ctx_, io_num_.n_output, rk_outputs, nullptr);
@@ -313,47 +314,70 @@ void RknnDetector::postprocess(int img_width, int img_height,
     int model_w = model_width_;
     int model_h = model_height_;
 
-    // 假设第一个输出是主要检测输出 (84, 8400)
-    int8_t* out_data = static_cast<int8_t*>(outputs[0]);
+    // 假设第一个输出是主要检测输出。上游 rknn_outputs_get 使用 want_float=1，
+    // 这里按 float 解析，兼容 YOLOv8 常见 [1,84,8400] / [1,8400,84] / [8400,84]。
+    float* out_data = static_cast<float*>(outputs[0]);
     if (!out_data) return;
 
-    // 计算输出维度
-    int num_anchors = 8400;  // YOLOv8 默认
-    int num_values  = 84;    // 4 bbox + 80 classes
-    // 实际从 output_attrs 读取
-    if (io_num_.n_output > 0) {
-        // dims 格式: [1, 84, 8400] 或 [8400, 84]
-        int dim_count = output_attrs_[0].n_dims;
-        if (dim_count >= 3) {
-            num_anchors = output_attrs_[0].dims[2];
-            num_values  = output_attrs_[0].dims[1];
-        } else if (dim_count >= 2) {
-            num_anchors = output_attrs_[0].dims[0];
-            num_values  = output_attrs_[0].dims[1];
+    int num_anchors = 8400;
+    int num_values  = 84;
+    bool values_first = true;  // true: [84,8400]，false: [8400,84]
+
+    int dim_count = output_attrs_[0].n_dims;
+    if (dim_count >= 3) {
+        int d1 = output_attrs_[0].dims[1];
+        int d2 = output_attrs_[0].dims[2];
+        if (d1 <= 256 && d2 > d1) {
+            num_values = d1;
+            num_anchors = d2;
+            values_first = true;
+        } else {
+            num_anchors = d1;
+            num_values = d2;
+            values_first = false;
+        }
+    } else if (dim_count >= 2) {
+        int d0 = output_attrs_[0].dims[0];
+        int d1 = output_attrs_[0].dims[1];
+        if (d0 <= 256 && d1 > d0) {
+            num_values = d0;
+            num_anchors = d1;
+            values_first = true;
+        } else {
+            num_anchors = d0;
+            num_values = d1;
+            values_first = false;
         }
     }
 
-    // 量化反量化
-    float zp   = static_cast<float>(output_attrs_[0].zp);
-    float scale = output_attrs_[0].scale;
+    static bool shape_logged = false;
+    if (!shape_logged) {
+        shape_logged = true;
+        fprintf(stdout, "[RknnDetector] output0 dims:");
+        for (int i = 0; i < output_attrs_[0].n_dims; ++i) {
+            fprintf(stdout, " %d", output_attrs_[0].dims[i]);
+        }
+        fprintf(stdout, " | layout=%s anchors=%d values=%d\n",
+                values_first ? "values-first" : "anchors-first", num_anchors, num_values);
+    }
+
+    auto at = [&](int a, int v) -> float {
+        return values_first ? out_data[v * num_anchors + a]
+                            : out_data[a * num_values + v];
+    };
 
     std::vector<DetectBox> boxes;
 
     for (int a = 0; a < num_anchors; a++) {
-        // 读取 84 个值: cx, cy, w, h, conf0, ..., conf79
-        int base = a * num_values;
+        float cx = at(a, 0);
+        float cy = at(a, 1);
+        float bw = at(a, 2);
+        float bh = at(a, 3);
 
-        // 反量化 bbox
-        float cx = (static_cast<float>(out_data[base + 0]) - zp) * scale;
-        float cy = (static_cast<float>(out_data[base + 1]) - zp) * scale;
-        float bw = (static_cast<float>(out_data[base + 2]) - zp) * scale;
-        float bh = (static_cast<float>(out_data[base + 3]) - zp) * scale;
-
-        // 找 max class confidence
         float max_conf = 0.0f;
         int best_cls = 0;
         for (int c = 0; c < num_values - 4; c++) {
-            float conf = (static_cast<float>(out_data[base + 4 + c]) - zp) * scale;
+            float conf = at(a, 4 + c);
             if (conf > max_conf) {
                 max_conf = conf;
                 best_cls = c;
@@ -362,11 +386,18 @@ void RknnDetector::postprocess(int img_width, int img_height,
 
         if (max_conf < conf_thresh_) continue;
 
-        // cxcywh → xyxy (归一化坐标 → 640×640 像素空间)
-        float x1 = (cx - bw / 2.0f) * model_w;
-        float y1 = (cy - bh / 2.0f) * model_h;
-        float x2 = (cx + bw / 2.0f) * model_w;
-        float y2 = (cy + bh / 2.0f) * model_h;
+        // YOLOv8 RKNN 常见输出坐标已经是模型输入像素空间；若是 0~1 归一化，再放大到模型尺寸。
+        if (cx <= 1.5f && cy <= 1.5f && bw <= 1.5f && bh <= 1.5f) {
+            cx *= model_w;
+            bw *= model_w;
+            cy *= model_h;
+            bh *= model_h;
+        }
+
+        float x1 = cx - bw / 2.0f;
+        float y1 = cy - bh / 2.0f;
+        float x2 = cx + bw / 2.0f;
+        float y2 = cy + bh / 2.0f;
 
         DetectBox box;
         box.x1         = std::max(0.0f, x1);

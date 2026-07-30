@@ -49,7 +49,9 @@ void InferenceEngine::start(CaptureManager* capture) {
     for (int i = 0; i < n; ++i) {
         auto& ctx = channel_ctxs_[i];
         ctx.tracker   = std::make_unique<Tracker>();
-        ctx.proximity = std::make_unique<ProximityMonitor>();
+        ProximityMonitor::Config proximity_cfg;
+        proximity_cfg.area_ratio_threshold = config_.proximity_area_ratio;
+        ctx.proximity = std::make_unique<ProximityMonitor>(proximity_cfg);
         ctx.proximity->setFrameSize(config_.img_size, config_.img_size);  // 640×640
         ctx.behavior  = std::make_unique<BehaviorAnalyzer>();
     }

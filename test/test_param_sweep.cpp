@@ -66,6 +66,10 @@ struct SweepResult {
     int alert_count = 0;
     std::vector<std::string> video_files;
     double run_duration_ms = 0;
+    int infer_result_count = 0;
+    int track_frame_count = 0;
+    int close_frame_count = 0;
+    float max_area_ratio = 0.0f;
 };
 
 std::string ParamCombo::toCsv() const {
@@ -156,14 +160,18 @@ static SweepResult runSweep(const ParamCombo& params, const std::string& mp4_pat
     result.run_duration_ms = timer.elapsed_ms();
     result.alert_count = pipeline.getAlertCount();
     result.alert_triggered = (result.alert_count > 0);
+    result.infer_result_count = pipeline.getInferResultCount();
+    result.track_frame_count = pipeline.getTrackFrameCount();
+    result.close_frame_count = pipeline.getCloseFrameCount();
+    result.max_area_ratio = pipeline.getMaxAreaRatio();
+
+    // 停止管道。若仍在 ALERT，Pipeline::stop() 会收尾录像并记录文件路径。
+    pipeline.stop();
 
     // 收集视频文件列表
     for (const auto& f : pipeline.getAlertFiles()) {
         result.video_files.push_back(f);
     }
-
-    // 停止管道
-    pipeline.stop();
 
     LOG_INFO("[SWEEP] Result: alert=%d count=%d videos=%zu time=%.0fms",
              result.alert_triggered ? 1 : 0, result.alert_count,
@@ -184,7 +192,8 @@ static void writeCsv(const std::string& path, const std::vector<SweepResult>& re
 
     // Header
     ofs << "conf_threshold,proximity_ratio,watch_skip,nms_threshold,"
-        << "alert_triggered,alert_count,video_count,video_files,run_duration_ms\n";
+        << "alert_triggered,alert_count,video_count,video_files,run_duration_ms,"
+        << "infer_result_count,track_frame_count,close_frame_count,max_area_ratio\n";
 
     int triggered = 0;
     for (const auto& r : results) {
@@ -208,7 +217,11 @@ static void writeCsv(const std::string& path, const std::vector<SweepResult>& re
             ofs << "\"";
         }
 
-        ofs << "," << static_cast<int>(r.run_duration_ms) << "\n";
+        ofs << "," << static_cast<int>(r.run_duration_ms)
+            << "," << r.infer_result_count
+            << "," << r.track_frame_count
+            << "," << r.close_frame_count
+            << "," << r.max_area_ratio << "\n";
 
         if (r.alert_triggered) triggered++;
     }
