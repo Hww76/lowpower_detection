@@ -6,8 +6,10 @@
  * C++11 Magic Static 保证线程安全初始化。
  *
  * 采集模式:
- *   CAMERA  - RTSP/RTMP/V4L2 实时摄像头 (StreamLoader)
+ *   CAMERA   - RTSP/RTMP/H264/H265 编码流 (StreamLoader)
  *   FILE_MP4 - 本地 MP4 视频文件 (FileReader)
+ *   V4L2_MIPI - MIPI 摄像头 V4L2 raw 帧 (LocalCameraReader)
+ *   V4L2_USB  - USB 摄像头 V4L2 raw 帧 (LocalCameraReader)
  */
 
 #ifndef LOW_POWER_APP_CONFIG_H
@@ -21,8 +23,10 @@ namespace lpd {
 
 /// 采集源类型
 enum class CaptureMode {
-    CAMERA,   // RTSP/RTMP/V4L2 实时摄像头
-    FILE_MP4  // 本地 MP4 视频文件
+    CAMERA,    // RTSP/RTMP/H264/H265 编码流 (StreamLoader)
+    FILE_MP4,  // 本地 MP4 视频文件
+    MIPI_CAMERA, // MIPI 摄像头 V4L2 raw 帧
+    USB_CAMERA   // USB 摄像头 V4L2 raw 帧
 };
 
 class AppConfig {
@@ -33,12 +37,22 @@ public:
     struct CameraConfig {
         std::string name;                         // 标识名 (camera0, camera1, ...)
         CaptureMode mode = CaptureMode::CAMERA;  // 采集模式
-        std::string url;                          // CAMERA: RTSP/RTMP 或 /dev/video0
+        std::string url;                          // CAMERA: RTSP/RTMP 编码流
                                                   // FILE:   MP4 文件路径
-        int width = 1920;
-        int height = 1080;
+                                                  // V4L2:   /dev/videoX 设备节点
+        int width = 0;
+        int height = 0;
         int fps = 25;
         std::string codec = "h264";               // CAMERA 模式用: h264 / h265
+
+        // V4L2 MIPI/USB 摄像头配置
+        std::string pixel_format = "nv12";        // nv12 / yuyv / bgr24
+        int buffer_count = 4;                      // V4L2 MMAP 缓冲区数量
+        bool set_format = true;                    // 是否主动 VIDIOC_S_FMT
+        bool mirror = false;                       // 是否镜像
+        int rotation = 0;                          // 0 / 90 / 180 / 270
+        bool mipi_fallback = false;                // MIPI 节点失败后尝试候选节点
+        std::vector<std::string> fallback_nodes;   // MIPI 候选 /dev/videoX 列表
     };
 
     // ================================================================

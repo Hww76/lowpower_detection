@@ -6,6 +6,7 @@
 #include "capture/capture_manager.h"
 #include "capture/stream_loader.h"
 #include "capture/file_reader.h"
+#include "capture/local_camera_reader.h"
 #include "utils/logger.h"
 
 namespace lpd {
@@ -56,7 +57,7 @@ bool CaptureManager::createChannel(int channel_id, const AppConfig::CameraConfig
         ch.height = ch.stream_loader->getHeight();
         LOG_INFO("[CaptureManager] ch%d CAMERA: %dx%d %s",
                  channel_id, ch.width, ch.height, cam_cfg.url.c_str());
-    } else {
+    } else if (cam_cfg.mode == CaptureMode::FILE_MP4) {
         int target_fps = cam_cfg.fps;
         ch.file_reader = std::make_unique<FileReader>(channel_id, cam_cfg.url,
             target_fps, ch.buffer.get(), true);
@@ -68,6 +69,17 @@ bool CaptureManager::createChannel(int channel_id, const AppConfig::CameraConfig
         ch.height = ch.file_reader->getHeight();
         LOG_INFO("[CaptureManager] ch%d FILE: %dx%d %s",
                  channel_id, ch.width, ch.height, cam_cfg.url.c_str());
+    } else {
+        ch.local_camera_reader = std::make_unique<LocalCameraReader>(channel_id, cam_cfg, ch.buffer.get());
+        if (!ch.local_camera_reader->open()) {
+            LOG_ERROR("[CaptureManager] ch%d LocalCameraReader 打开失败", channel_id);
+            return false;
+        }
+        ch.width  = ch.local_camera_reader->getWidth();
+        ch.height = ch.local_camera_reader->getHeight();
+        LOG_INFO("[CaptureManager] ch%d %s: %dx%d %s format=%s",
+                 channel_id, AppConfig::captureModeStr(cam_cfg.mode), ch.width, ch.height,
+                 cam_cfg.url.c_str(), cam_cfg.pixel_format.c_str());
     }
 
     return true;
@@ -80,6 +92,8 @@ void CaptureManager::startAll() {
             ch.stream_loader->start();
         else if (ch.file_reader)
             ch.file_reader->start();
+        else if (ch.local_camera_reader)
+            ch.local_camera_reader->start();
     }
     LOG_INFO("[CaptureManager] 所有采集线程已启动");
 }
@@ -91,6 +105,8 @@ void CaptureManager::stopAll() {
             ch.stream_loader->stop();
         else if (ch.file_reader)
             ch.file_reader->stop();
+        else if (ch.local_camera_reader)
+            ch.local_camera_reader->stop();
         if (ch.buffer)
             ch.buffer->shutdown();
     }

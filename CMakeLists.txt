@@ -22,7 +22,7 @@ set(PROJECT_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 set(PROJECT_SRC_DIR ${PROJECT_ROOT}/src)
 
 # 三方库根目录 (支持环境变量覆盖)
-set(THIRD_PARTY_ROOT "${PROJECT_ROOT}/third_party"
+set(THIRD_PARTY_ROOT "${PROJECT_ROOT}/thirdparty"
     CACHE PATH "Third-party libraries root")
 
 # ================= 依赖查找 =================
@@ -32,7 +32,7 @@ if(NOT RKNN_PATH)
     set(RKNN_PATH "${THIRD_PARTY_ROOT}/rknn")
 endif()
 if(NOT EXISTS "${RKNN_PATH}/include/rknn_api.h")
-    message(FATAL_ERROR "RKNN not found at ${RKNN_PATH}. Set RKNN_API_PATH or create third_party/rknn/")
+    message(FATAL_ERROR "RKNN not found at ${RKNN_PATH}. Set RKNN_API_PATH/RKNN_PATH or create thirdparty/rknn/")
 endif()
 set(LIB_RKNN_RT  "${RKNN_PATH}/lib/librknnrt.so")
 set(LIB_RKNN_API "${RKNN_PATH}/lib/librknn_api.so")
@@ -43,7 +43,7 @@ if(NOT MPP_PATH)
     set(MPP_PATH "${THIRD_PARTY_ROOT}/mpp")
 endif()
 if(NOT EXISTS "${MPP_PATH}/include/rockchip/rk_mpi.h")
-    message(FATAL_ERROR "MPP not found at ${MPP_PATH}. Set MPP_PATH or create third_party/mpp/")
+    message(FATAL_ERROR "MPP not found at ${MPP_PATH}. Set MPP_PATH or create thirdparty/mpp/")
 endif()
 set(LIB_MPP "${MPP_PATH}/lib/librockchip_mpp.so")
 
@@ -53,7 +53,7 @@ if(NOT RGA_PATH)
     set(RGA_PATH "${THIRD_PARTY_ROOT}/rga")
 endif()
 if(NOT EXISTS "${RGA_PATH}/include/im2d.h")
-    message(FATAL_ERROR "RGA not found at ${RGA_PATH}. Set RGA_PATH or create third_party/rga/")
+    message(FATAL_ERROR "RGA not found at ${RGA_PATH}. Set RGA_PATH or create thirdparty/rga/")
 endif()
 set(LIB_RGA "${RGA_PATH}/lib/librga.so")
 
@@ -63,7 +63,7 @@ if(NOT FFMPEG_PATH)
     set(FFMPEG_PATH "${THIRD_PARTY_ROOT}/ffmpeg-lite")
 endif()
 if(NOT EXISTS "${FFMPEG_PATH}/include/libavformat/avformat.h")
-    message(FATAL_ERROR "FFmpeg not found at ${FFMPEG_PATH}. Set FFMPEG_ROOT or create third_party/ffmpeg-lite/")
+    message(FATAL_ERROR "FFmpeg not found at ${FFMPEG_PATH}. Set FFMPEG_ROOT/FFMPEG_PATH or create thirdparty/ffmpeg-lite/")
 endif()
 
 # -- OpenCV --
@@ -72,7 +72,7 @@ if(NOT OPENCV_PATH)
     set(OPENCV_PATH "${THIRD_PARTY_ROOT}/opencv4-1")
 endif()
 if(NOT EXISTS "${OPENCV_PATH}/include/opencv4/opencv2/opencv.hpp")
-    message(FATAL_ERROR "OpenCV not found at ${OPENCV_PATH}. Set OPENCV_ROOT or create third_party/opencv4-1/")
+    message(FATAL_ERROR "OpenCV not found at ${OPENCV_PATH}. Set OPENCV_ROOT/OPENCV_PATH or create thirdparty/opencv4-1/")
 endif()
 file(GLOB OPENCV_LIBS "${OPENCV_PATH}/lib/libopencv_core.so")
 file(GLOB OPENCV_IMGPROC "${OPENCV_PATH}/lib/libopencv_imgproc.so")
@@ -98,6 +98,7 @@ file(GLOB_RECURSE SRC_SOURCES
 )
 
 set(LPD_ALL_SOURCES
+    ${PROJECT_SRC_DIR}/main.cpp
     ${SRC_SOURCES}
 )
 

@@ -24,6 +24,7 @@
 
 #include "capture/stream_loader.h"
 #include "capture/file_reader.h"
+#include "capture/local_camera_reader.h"
 
 namespace lpd {
 
@@ -78,9 +79,10 @@ private:
         std::unique_ptr<FrameBuffer<ChannelFrame>> buffer;
         std::thread thread;
 
-        // 两种实现二选一 (另一个为 nullptr)
-        std::unique_ptr<StreamLoader> stream_loader;  // CAMERA 模式
-        std::unique_ptr<FileReader>   file_reader;    // FILE_MP4 模式
+        // 多种实现三选一 (其他为 nullptr)
+        std::unique_ptr<StreamLoader>      stream_loader;        // CAMERA/STREAM 模式
+        std::unique_ptr<FileReader>        file_reader;          // FILE_MP4 模式
+        std::unique_ptr<LocalCameraReader> local_camera_reader;  // MIPI/USB V4L2 模式
 
         int width = 0;
         int height = 0;

@@ -1,5 +1,5 @@
 # Build outputs
-build/
+build*/
 cmake-build-*/
 CMakeCache.txt
 CMakeFiles/
@@ -21,7 +21,9 @@ __pycache__/
 *.pyc
 
 # Models (too large, should be placed manually)
-models/*.rknn
+# models/*.rknn
+
+.runtime_generated.config
 
 # Output clips
 clips/
@@ -34,8 +36,5 @@ Thumbs.db
 # CodeGraph knowledge graph index
 .codegraph/
 .mcp.json
-
-# Third-party libraries (symlinks to system paths)
-third_party/
 
 CLAUDE.md

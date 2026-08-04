@@ -32,18 +32,45 @@ bool AppConfig::parseBool(const std::string& s, bool default_val) {
     return default_val;
 }
 
+namespace {
+std::vector<std::string> splitList(const std::string& s) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t comma = s.find(',', start);
+        std::string item = (comma == std::string::npos)
+            ? s.substr(start)
+            : s.substr(start, comma - start);
+        size_t first = item.find_first_not_of(" \t\r\n");
+        if (first != std::string::npos) {
+            size_t last = item.find_last_not_of(" \t\r\n");
+            out.push_back(item.substr(first, last - first + 1));
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return out;
+}
+}
+
 CaptureMode AppConfig::parseCaptureMode(const std::string& s) {
     std::string lower = s;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
     if (lower == "file" || lower == "mp4" || lower == "file_mp4")
         return CaptureMode::FILE_MP4;
-    return CaptureMode::CAMERA;  // 默认摄像头
+    if (lower == "mipi" || lower == "v4l2_mipi")
+        return CaptureMode::MIPI_CAMERA;
+    if (lower == "usb" || lower == "v4l2_usb")
+        return CaptureMode::USB_CAMERA;
+    return CaptureMode::CAMERA;  // 兼容 camera / stream / rtsp 及旧配置
 }
 
 const char* AppConfig::captureModeStr(CaptureMode m) {
     switch (m) {
-        case CaptureMode::CAMERA:  return "camera";
-        case CaptureMode::FILE_MP4: return "file";
+        case CaptureMode::CAMERA:      return "camera";
+        case CaptureMode::FILE_MP4:    return "file";
+        case CaptureMode::MIPI_CAMERA: return "mipi";
+        case CaptureMode::USB_CAMERA:  return "usb";
     }
     return "unknown";
 }
@@ -102,6 +129,13 @@ void AppConfig::setValue(const std::string& key, const std::string& value) {
         else if (field == "height")     cam.height = std::atoi(value.c_str());
         else if (field == "fps")        cam.fps = std::atoi(value.c_str());
         else if (field == "codec")      cam.codec = value;
+        else if (field == "pixel_format") cam.pixel_format = value;
+        else if (field == "buffer_count") cam.buffer_count = std::atoi(value.c_str());
+        else if (field == "set_format") cam.set_format = parseBool(value, true);
+        else if (field == "mirror")     cam.mirror = parseBool(value, false);
+        else if (field == "rotation")   cam.rotation = std::atoi(value.c_str());
+        else if (field == "mipi_fallback") cam.mipi_fallback = parseBool(value, false);
+        else if (field == "fallback_nodes") cam.fallback_nodes = splitList(value);
         return;
     }
 
@@ -178,18 +212,38 @@ bool AppConfig::loadFromDefault() {
 }
 
 void AppConfig::applyDefaults() {
-    for (auto& cam : cameras) {
-        if (cam.width <= 0)   cam.width = 1920;
-        if (cam.height <= 0)  cam.height = 1080;
-        if (cam.fps <= 0)     cam.fps = 25;
-        if (cam.codec.empty()) cam.codec = "h264";
-    }
     if (cameras.empty()) {
         CameraConfig cam;
         cam.name = "camera0";
         cam.url = "/dev/video0";
         cam.mode = CaptureMode::CAMERA;
         cameras.push_back(cam);
+    }
+
+    for (auto& cam : cameras) {
+        if (cam.mode == CaptureMode::MIPI_CAMERA) {
+            if (cam.url.empty()) cam.url = "/dev/video44";
+            if (cam.width <= 0) cam.width = 3840;
+            if (cam.height <= 0) cam.height = 2160;
+            if (cam.pixel_format.empty()) cam.pixel_format = "nv12";
+            if (cam.fallback_nodes.empty()) {
+                cam.fallback_nodes = {"/dev/video44", "/dev/video53", "/dev/video62", "/dev/video71"};
+            }
+            cam.mipi_fallback = true;
+        } else if (cam.mode == CaptureMode::USB_CAMERA) {
+            if (cam.url.empty()) cam.url = "/dev/video81";
+            if (cam.width <= 0) cam.width = 640;
+            if (cam.height <= 0) cam.height = 480;
+            if (cam.pixel_format.empty() || cam.pixel_format == "nv12") cam.pixel_format = "yuyv";
+            cam.mipi_fallback = false;
+        } else {
+            if (cam.width <= 0) cam.width = 1920;
+            if (cam.height <= 0) cam.height = 1080;
+            if (cam.pixel_format.empty()) cam.pixel_format = "nv12";
+        }
+        if (cam.fps <= 0)     cam.fps = 25;
+        if (cam.codec.empty()) cam.codec = "h264";
+        if (cam.buffer_count < 2) cam.buffer_count = 4;
     }
     if (output_width <= 0)   output_width = 1280;
     if (output_height <= 0)  output_height = 720;
@@ -204,9 +258,14 @@ void AppConfig::print() const {
     LOG_INFO("Cameras (%zu):", cameras.size());
     for (size_t i = 0; i < cameras.size(); ++i) {
         const auto& c = cameras[i];
-        LOG_INFO("  [%zu] %s: mode=%s, url=%s, %dx%d@%dfps [%s]",
+        LOG_INFO("  [%zu] %s: mode=%s, url=%s, %dx%d@%dfps [%s] v4l2=%s buffers=%d set_format=%s mirror=%s rotation=%d fallback=%s",
                  i, c.name.c_str(), captureModeStr(c.mode),
-                 c.url.c_str(), c.width, c.height, c.fps, c.codec.c_str());
+                 c.url.c_str(), c.width, c.height, c.fps, c.codec.c_str(),
+                 c.pixel_format.c_str(), c.buffer_count,
+                 c.set_format ? "true" : "false",
+                 c.mirror ? "true" : "false",
+                 c.rotation,
+                 c.mipi_fallback ? "true" : "false");
     }
     LOG_INFO("Model: %s (size=%d, conf=%.2f, nms=%.2f)",
              model_path.c_str(), img_size, conf_threshold, nms_threshold);
