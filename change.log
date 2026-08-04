@@ -1,4 +1,54 @@
 ================================================================
+2026-08-04 17:30 — 六轴传感器 (陀螺仪) 晃动检测
+================================================================
+
+新增:
+  src/sensors/
+    gyro_reader.h           — GyroReader 类声明 (设备扫描/校准/读取/晃动判定)
+    gyro_reader.cpp         — Linux input 子系统读取 + 晃动状态机
+
+  功能:
+    - 扫描 /dev/input/event* 自动发现 name="gyro" 设备
+    - 通过 /sys/class/sensor_class/gyro_calibration 校准
+    - 三轴角速度合成幅值 vs 阈值 → 时间窗口去抖 → isShaking()
+    - 晃动 OR 有人靠近 → 触发/维持 ALERT, 晃动结束 + 无人 → 退出 ALERT
+
+  配置项 (default.config):
+    gyro_enabled = false            # 启用陀螺仪
+    gyro_shake_threshold = 15.0     # 晃动角速度阈值 (°/s)
+    gyro_shake_confirm_ms = 200     # 晃动确认时间 (ms)
+    gyro_shake_quiet_ms = 2000      # 晃动结束确认时间 (ms)
+
+修改:
+  pipeline.h/cpp             — +GyroReader 成员, 状态机中 should_alert = person OR shake
+  app_config.h/cpp           — +7 个陀螺仪配置字段, 解析 + print
+  default.config             — +六轴传感器配置段
+  run.sh                     — +--gyro 开关, generate_config() 模板包含陀螺仪配置
+
+================================================================
+2026-08-04 17:00 — 多 NPU 核心并行推理
+================================================================
+
+目标: 4 路 framebuffer → 3 个 NPU 核心并行推理, 解决资源争用问题
+
+架构:
+  参考 mulcamera_capture (rknn_lite 多实例 + ThreadPool 并行调度)
+  - 创建 3 个 RknnDetector 实例, 分别绑定 NPU Core 0/1/2
+  - 每个 NPU 核心加载同一模型, 独立 rknn_context
+  - inferLoop 分两阶段:
+      Phase 1: 轮询 4 路 FrameBuffer, 通过 dpool::ThreadPool 并行提交到不同 NPU 核心
+      Phase 2: 收集检测结果, 串行执行跟踪/靠近/行为分析 (每路独立上下文)
+  - 轮询分配 + 互斥锁保护, 4 路 → 3 核心负载均衡
+
+修改:
+  inference_engine.h    — 替换单 detector_ 为 detectors_[MAX_NPU_CORES=3]
+                          + detector_mutexes_[] + rr_counter_ + num_detectors_
+                          processFrame() → processResult() (接受外部 DetectResult)
+  inference_engine.cpp  — initialize(): 3 个 RknnDetector 分别绑定 Core 0/1/2, 容错
+                          inferLoop(): Phase 1 异步并行推理 + Phase 2 串行后处理
+                          processResult(): 跟踪→靠近→行为→画框 (不执行 NPU 推理)
+
+================================================================
 2026-07-29 19:30 — 扩展 test/ 目录: 模块测试 + 压力测试 + 超参数扫描
 ================================================================
 

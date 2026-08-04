@@ -1,6 +1,17 @@
 /**
  * @file inference_engine.cpp
- * @brief 推理引擎实现 — 轮询 4 路 FrameBuffer, 编排检测→跟踪→分析
+ * @brief 推理引擎实现 — 多 NPU 核心并行推理
+ *
+ * 架构:
+ *   - 3 个 RknnDetector 实例，分别绑定 NPU Core 0/1/2
+ *   - inferLoop 分两阶段:
+ *       Phase 1: 轮询 4 路 FrameBuffer，通过 ThreadPool 并行提交到不同 NPU 核心
+ *       Phase 2: 收集检测结果，串行执行跟踪/靠近/行为分析（每路独立上下文）
+ *
+ * 资源调度: 4 framebuffer → 3 NPU 核心，轮询分配 + 互斥锁保护
+ *   负载不均时某路会短暂等待，但 WATCH 模式（跳帧）下几乎无竞争
+ *
+ * 参考: mulcamera_capture/main.cpp (多 rknn_lite + global_pool 并行调度)
  */
 
 #include "inference/inference_engine.h"
@@ -19,19 +30,31 @@ InferenceEngine::~InferenceEngine() {
 bool InferenceEngine::initialize(const AppConfig& config) {
     config_ = config;
 
-    // 创建 RKNN 检测器 (全局共享)
-    detector_ = std::make_unique<RknnDetector>();
-    if (!detector_->init(config.model_path, config.npu_core_mask,
-                          config.conf_threshold, config.nms_threshold)) {
-        LOG_ERROR("[InferenceEngine] RknnDetector 初始化失败");
+    // 创建 3 个 RKNN 检测器，分别绑定 NPU Core 0/1/2
+    // RK3588 三核 NPU，每个核心加载同一模型，独立上下文
+    const int npu_cores[MAX_NPU_CORES] = {1, 2, 3};  // 1=Core0, 2=Core1, 3=Core2
+
+    for (int i = 0; i < MAX_NPU_CORES; i++) {
+        auto det = std::make_unique<RknnDetector>();
+        if (!det->init(config.model_path, npu_cores[i],
+                       config.conf_threshold, config.nms_threshold)) {
+            LOG_ERROR("[InferenceEngine] NPU Core %d 检测器初始化失败", i);
+            // 容错: 部分核心失败仍可继续运行
+            continue;
+        }
+        detectors_[num_detectors_] = std::move(det);
+        num_detectors_++;
+    }
+    if (num_detectors_ == 0) {
+        LOG_ERROR("[InferenceEngine] 所有 NPU 核心初始化失败");
         return false;
     }
 
-    // 创建线程池 (推理并行用)
-    infer_pool_ = std::make_unique<dpool::ThreadPool>(4);
+    // 创建线程池 (检测器数量 + 1 用于缓冲)
+    infer_pool_ = std::make_unique<dpool::ThreadPool>(num_detectors_ + 1);
 
-    LOG_INFO("[InferenceEngine] 初始化完成 (model=%s, img_size=%d, conf=%.2f)",
-             config.model_path.c_str(), config.img_size, config.conf_threshold);
+    LOG_INFO("[InferenceEngine] 初始化完成 (model=%s, img_size=%d, npu_cores=%d)",
+             config.model_path.c_str(), config.img_size, num_detectors_);
     return true;
 }
 
@@ -60,7 +83,8 @@ void InferenceEngine::start(CaptureManager* capture) {
     running_.store(true);
     infer_thread_ = std::thread(&InferenceEngine::inferLoop, this);
 
-    LOG_INFO("[InferenceEngine] 推理线程已启动 (%d channels)", n);
+    LOG_INFO("[InferenceEngine] 推理线程已启动 (%d channels, %d npu cores)",
+             n, num_detectors_);
 }
 
 void InferenceEngine::stop() {
@@ -71,7 +95,7 @@ void InferenceEngine::stop() {
 }
 
 // ================================================================
-// 主循环
+// 主循环: Phase 1 并行 NPU 检测 → Phase 2 串行后处理
 // ================================================================
 
 void InferenceEngine::inferLoop() {
@@ -79,33 +103,73 @@ void InferenceEngine::inferLoop() {
     int n = capture_->getChannelCount();
 
     while (!stop_flag_.load()) {
-        bool any_processed = false;
+        // ============================================================
+        // Phase 1: 收集所有通道的帧，并行提交 NPU 推理
+        // ============================================================
+        struct InferTask {
+            int channel_id;
+            int64_t timestamp_ms;
+            int frame_index;
+            cv::Mat original_frame;               // 保留原帧引用用于画框显示
+            std::future<DetectResult> future;
+        };
+        std::vector<InferTask> tasks;
 
         for (int ch = 0; ch < n; ++ch) {
             ChannelFrame cframe;
             if (!capture_->tryGetFrame(ch, cframe)) continue;
             if (cframe.frame.empty()) continue;
 
-            // 跳帧策略: WATCH 时跳过部分帧 (由 Pipeline 通过 skip 控制)
-            // 这里推理引擎不管理跳帧，每帧都处理
-            InferResult result = processFrame(cframe);
+            // 轮询分配 NPU 核心: 4 路 → 3 核心，ch0→NPU0, ch1→NPU1, ch2→NPU2, ch3→NPU0
+            int det_idx = rr_counter_.fetch_add(1, std::memory_order_relaxed) % num_detectors_;
+
+            // 通过线程池提交异步推理任务
+            // cv::Mat 引用计数保证帧数据在异步任务执行期间有效
+            auto future = infer_pool_->submit(
+                [this, det_idx, frame = cframe.frame]() -> DetectResult {
+                    std::lock_guard<std::mutex> lock(detector_mutexes_[det_idx]);
+                    return detectors_[det_idx]->infer(frame);
+                });
+
+            tasks.push_back({cframe.channel_id, cframe.timestamp_ms,
+                             cframe.frame_index, cframe.frame, std::move(future)});
+        }
+
+        // ============================================================
+        // Phase 2: 收集结果，串行执行每路后处理
+        // ============================================================
+
+        for (auto& task : tasks) {
+            DetectResult det = task.future.get();
+
+            int ch = task.channel_id;
+            if (ch < 0 || ch >= static_cast<int>(channel_ctxs_.size())) continue;
+
+            ChannelFrame cframe;
+            cframe.channel_id   = task.channel_id;
+            cframe.timestamp_ms = task.timestamp_ms;
+            cframe.frame_index  = task.frame_index;
+            cframe.frame        = task.original_frame;  // 原帧用于画框
+
+            InferResult result = processResult(cframe, det);
 
             // 通知 Pipeline
             if (result_cb_) result_cb_(result);
-            any_processed = true;
         }
 
-        if (!any_processed) {
+        if (tasks.empty()) {
             std::this_thread::sleep_for(milliseconds(5));
         }
     }
 }
 
 // ================================================================
-// 单帧处理
+// 单帧后处理: 跟踪 → 靠近 → 行为 → 画框
+// (检测结果由 Phase 1 传入，此处不执行 NPU 推理)
 // ================================================================
 
-InferResult InferenceEngine::processFrame(const ChannelFrame& cframe) {
+InferResult InferenceEngine::processResult(const ChannelFrame& cframe,
+                                            const DetectResult& det) {
     InferResult result;
     result.channel_id   = cframe.channel_id;
     result.timestamp_ms = cframe.timestamp_ms;
@@ -115,36 +179,34 @@ InferResult InferenceEngine::processFrame(const ChannelFrame& cframe) {
 
     auto& ctx = channel_ctxs_[ch];
 
-    // Step 1: RGA 预处理 + NPU 推理
-    DetectResult det = detector_->infer(cframe.frame);
-
-    // Step 2: 转换检测结果为 Track 格式
+    // Step 1: 转换检测结果为 Track 格式
     std::vector<Track> detections = convertDetections(det);
 
-    // Step 3: 跟踪
+    // Step 2: 跟踪
     std::vector<Track> tracks = ctx.tracker->update(detections);
 
-    // Step 4: 靠近判断
+    // Step 3: 靠近判断
     auto proximity_states = ctx.proximity->update(tracks);
 
-    // Step 5: 行为分析
+    // Step 4: 行为分析
     auto behaviors = ctx.behavior->analyze(tracks, proximity_states);
 
-    // Step 6: 在 640×640 图像上画框
-    // 创建一个 640×640 BGR 图像 (模型分辨率)
+    // Step 5: 在 640×640 图像上画框
+    // 将原帧缩放到推理分辨率用于显示
     cv::Mat annotated(cv::Size(config_.img_size, config_.img_size), CV_8UC3,
                       cv::Scalar(0, 0, 0));
 
-    // 将原帧缩放到 640×640 用于显示
     cv::Mat display_frame;
-    if (cframe.frame.cols != config_.img_size ||
-        cframe.frame.rows != config_.img_size) {
-        cv::resize(cframe.frame, display_frame,
-                   cv::Size(config_.img_size, config_.img_size));
-    } else {
-        display_frame = cframe.frame.clone();
+    if (!cframe.frame.empty()) {
+        if (cframe.frame.cols != config_.img_size ||
+            cframe.frame.rows != config_.img_size) {
+            cv::resize(cframe.frame, display_frame,
+                       cv::Size(config_.img_size, config_.img_size));
+        } else {
+            display_frame = cframe.frame.clone();
+        }
+        display_frame.copyTo(annotated);
     }
-    display_frame.copyTo(annotated);
 
     // 画检测框
     for (const auto& t : tracks) {

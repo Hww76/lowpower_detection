@@ -569,10 +569,86 @@ npu_core_mask = 0
 
 ### Phase 7: 优化与联调 [进行中]
 
+- [x] 7.0 RK3588 板端编译通过 (2026-08-04)
 - [ ] 7.1 端到端集成测试: 4 路 FILE 模式 → 推理 → ALERT → 2×2 1280×1080 MP4
 - [ ] 7.2 性能基准测试 (PerformanceMonitor 各阶段耗时)
 - [ ] 7.3 异常处理完善 (网络断开重连, 解码错误恢复)
-- [ ] 7.4 RK3588 板端编译验证
+- [ ] 7.4 USB 摄像头: `camera0_rotation = 270` 导致最终 MP4 画面左旋 90° (人朝上变朝左)
+- [ ] 7.5 ALERT 状态下 MPP 编码阻塞推理线程导致 FrameBuffer push 超时
+- [ ] 7.6 `frame_buffer_size = 4` 配置项未生效 — CaptureManager 用 `fps` 代替 `config.frame_buffer_size`
+
+### 7.x 已知问题详细分析 (2026-08-04)
+
+#### 问题 A: USB 摄像头画面左旋 90°
+
+**现象**: `run.sh --usb` 生成的最终 MP4 中，人应该朝上但变成了朝左。
+
+**根因**: `run.sh:112` 生成的配置 `camera0_rotation = 270` 在 `rga_convert.cpp:128 applyBgrTransform()` 中执行了 90° 逆时针旋转:
+- RGA 硬件路径: `IM_HAL_TRANSFORM_FLIP_V | IM_HAL_TRANSFORM_ROT_270`
+- OpenCV 回退: `cv::flip(垂直翻转) + cv::ROTATE_90_COUNTERCLOCKWISE`
+
+USB 摄像头原生输出方向正常时，270° 旋转把正向画面转成了左向。
+
+**调用链**:
+```
+LocalCameraReader::runLoop()                          [local_camera_reader.cpp:109]
+  → convertCapturedFrameToBgr()  YUYV → BGR           [rga_convert.cpp:107]
+  → applyBgrTransform(&bgr, mirror=true, rotation=270) [rga_convert.cpp:128]
+```
+
+**修复**: `run.sh:112` → `camera0_rotation = 0` (或根据实际摄像头安装角度调整)
+
+**影响文件**: `run.sh:112`, `src/capture/rga_convert.cpp:80-103`
+
+---
+
+#### 问题 B: ALERT 状态下 push 超时
+
+**现象**: 进入 ALERT 后 ~400ms 即出现 `[LocalCameraReader] ch0 push 超时`，持续刷屏。
+
+**根因**: `Pipeline::onInferResult()` 在 ALERT 状态下**同步调用** `recorder_->write()`，
+MPP 硬件编码 (RGA BGR→YUV + encode_put_frame + 轮询最多 50ms) 阻塞了推理线程，
+导致推理线程无法及时从 FrameBuffer 消费帧，采集线程 push 失败。
+
+**阻塞链**:
+```
+推理线程 (唯一消费者):
+  processFrame() → onInferResult()
+    → composeGrid()           // RGA resize
+    → recorder_->write()      // 同步阻塞! MPP 编码 [mpp_encoder.cpp:249]
+      → RGA BGR→YUV420P (DMA)
+      → mpi_->encode_put_frame()
+      → poll encode_get_packet (最多 50ms)
+```
+
+**时间线** (从日志还原):
+```
++0ms    进入 ALERT, recorder_->start() 初始化 MPP + FFmpeg
++9ms    MPP 初始化完成
++437ms  第 1 次 push 超时 (buffer 已满, 等了 100ms 无人取)
++500ms  第 2 次 push 超时
+...持续每 100-500ms 一次
+```
+
+**修复方向**:
+1. **异步化编码**: `recorder_->write()` 放入独立线程，推理线程只 push 合成帧到编码队列
+2. **增大 buffer**: 当前实际 25 帧 (用 fps=25)，但 `frame_buffer_size=4` 太小未生效
+
+**影响文件**: `src/pipeline/pipeline.cpp:149-153`, `src/utils/mpp_encoder.cpp:249-327`
+
+---
+
+#### 问题 C: frame_buffer_size 配置无效
+
+**现象**: 配置文件 `frame_buffer_size = 4`，但实际 FrameBuffer 容量是 `cam_cfg.fps = 25`。
+
+**根因**: `capture_manager.cpp:45`:
+```cpp
+int buf_size = (cam_cfg.fps > 0) ? cam_cfg.fps : 30;  // 用 fps 而非 config.frame_buffer_size
+```
+应使用 `config.frame_buffer_size`。
+
+**影响文件**: `src/capture/capture_manager.cpp:45`
 
 ---
 

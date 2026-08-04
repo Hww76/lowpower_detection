@@ -45,7 +45,25 @@ bool Pipeline::initialize(const AppConfig& config) {
     });
     LOG_INFO("  [OK] InferenceEngine");
 
-    // 3. 录像模块
+    // 3. 六轴传感器 (陀螺仪晃动检测)
+    gyro_reader_ = std::make_unique<GyroReader>();
+    {
+        GyroReader::Config gyro_cfg;
+        gyro_cfg.enabled           = config.gyro_enabled;
+        gyro_cfg.shake_threshold_dps = config.gyro_shake_threshold;
+        gyro_cfg.shake_confirm_ms  = config.gyro_shake_confirm_ms;
+        gyro_cfg.shake_quiet_ms    = config.gyro_shake_quiet_ms;
+        gyro_cfg.gyro_device       = config.gyro_device;
+        gyro_cfg.misc_device       = config.gyro_misc_device;
+        gyro_cfg.calib_sysfs       = config.gyro_calib_sysfs;
+        if (!gyro_reader_->initialize(gyro_cfg)) {
+            LOG_ERROR("GyroReader 初始化失败");
+            return false;
+        }
+    }
+    LOG_INFO("  [OK] GyroReader (enabled=%s)", config.gyro_enabled ? "true" : "false");
+
+    // 4. 录像模块
     recorder_ = std::make_unique<Recorder>();
     if (!recorder_->initialize(config)) {
         LOG_ERROR("Recorder 初始化失败");
@@ -70,6 +88,7 @@ void Pipeline::start() {
     stream_pusher_->start();
     capture_->startAll();
     inference_->start(capture_.get());
+    if (gyro_reader_) gyro_reader_->start();
     LOG_INFO("Pipeline 所有子模块已启动");
 }
 
@@ -77,6 +96,7 @@ void Pipeline::stop() {
     running_ = false;
     LOG_INFO("Pipeline 停止中...");
     if (inference_)     inference_->stop();
+    if (gyro_reader_)   gyro_reader_->stop();
     if (state_ == PipelineState::ALERT && recorder_ && recorder_->isRecording()) {
         exitAlert();
     }
@@ -132,8 +152,13 @@ void Pipeline::onInferResult(const InferResult& result) {
         if (watch_frame_count_ % config_.watch_frame_skip != 0)
             return;
 
-        // 检查是否有人靠近
-        if (result.alert_triggered) {
+        // 综合判断: 有人靠近 或 陀螺仪检测到晃动 → 触发 ALERT
+        bool should_alert = result.alert_triggered;
+        if (!should_alert && gyro_reader_ && gyro_reader_->isEnabled()) {
+            should_alert = gyro_reader_->isShaking();
+        }
+
+        if (should_alert) {
             enterAlert();
         }
     } else {
@@ -141,8 +166,12 @@ void Pipeline::onInferResult(const InferResult& result) {
         auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
 
-        // 刷新 close 时间戳
-        if (result.alert_triggered) {
+        // 刷新 close 时间戳: 有人靠近 或 陀螺仪仍在晃动 → 维持 ALERT
+        bool should_alert = result.alert_triggered;
+        if (!should_alert && gyro_reader_ && gyro_reader_->isEnabled()) {
+            should_alert = gyro_reader_->isShaking();
+        }
+        if (should_alert) {
             last_close_time_ms_ = now_ms;
         }
 

@@ -18,6 +18,7 @@
 #include "inference/inference_engine.h"
 #include "recording/recorder.h"
 #include "streaming/stream_pusher.h"
+#include "sensors/gyro_reader.h"
 
 #include <memory>
 #include <thread>
@@ -78,6 +79,7 @@ private:
 
     std::unique_ptr<CaptureManager> capture_;
     std::unique_ptr<InferenceEngine> inference_;
+    std::unique_ptr<GyroReader> gyro_reader_;
     std::unique_ptr<Recorder> recorder_;
     std::unique_ptr<StreamPusher> stream_pusher_;
 

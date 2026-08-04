@@ -8,9 +8,10 @@ set -euo pipefail
 #   ./run.sh --mipi [node]      # generate config for one MIPI camera, default /dev/video44
 #   ./run.sh --usb [node]       # generate config for one USB camera, default /dev/video81
 #   ./run.sh --mixed            # generate config for MP4 + MIPI + USB
+#   ./run.sh --gyro             # enable gyro shake detection (use with other modes)
 #   ./run.sh --sweep [mp4] [N]  # run hyperparameter sweep test
 #   ./run.sh --config xxx.config
-#   APP_PATH=/path/to/low_power_detection ./run.sh --mp4
+#   APP_PATH=/path/to/low_power_detection ./run.sh --mp4 --gyro
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_PATH="${APP_PATH:-${SCRIPT_DIR}/build-rk3588/low_power_detection}"
@@ -21,6 +22,7 @@ SWEEP_MP4="${SCRIPT_DIR}/video/test1.mp4"
 SWEEP_MAX_COMBOS=""
 MIPI_NODE="${MIPI_NODE:-/dev/video44}"
 USB_NODE="${USB_NODE:-/dev/video81}"
+GYRO_ENABLED=true
 GENERATED_CONFIG="${SCRIPT_DIR}/.runtime_generated.config"
 
 usage() {
@@ -41,6 +43,7 @@ Options:
   --mipi [node]         Generate config for one MIPI camera. Default: ${MIPI_NODE}.
   --usb [node]          Generate config for one USB camera. Default: ${USB_NODE}.
   --mixed [mipi] [usb]  Generate config for MP4 + MIPI + USB.
+  --gyro                Enable gyro shake detection (use with other modes).
   --sweep               Run hyperparameter sweep test. Default MP4: video/test1.mp4.
   -c, --config <file>   Use a custom config file.
   -h, --help            Show this help.
@@ -76,6 +79,10 @@ enable_rtmp = false
 enable_rtsp = false
 stream_bitrate = 2000000
 behavior_approach_speed_thresh = 0.002
+gyro_enabled = ${GYRO_ENABLED}
+gyro_shake_threshold = 15.0
+gyro_shake_confirm_ms = 200
+gyro_shake_quiet_ms = 2000
 npu_core_mask = 0
 headless = true
 frame_buffer_size = 4
@@ -109,7 +116,7 @@ camera0_pixel_format = yuyv
 camera0_buffer_count = 4
 camera0_set_format = true
 camera0_mirror = true
-camera0_rotation = 270
+camera0_rotation = 180
 camera0_mipi_fallback = false
 EOF
             ;;
@@ -207,6 +214,10 @@ while [[ $# -gt 0 ]]; do
                 shift
             fi
             ;;
+        --gyro)
+            GYRO_ENABLED=true
+            shift
+            ;;
         -c|--config)
             if [[ $# -lt 2 ]]; then
                 echo "Missing value for $1" >&2
@@ -301,5 +312,6 @@ export LD_LIBRARY_PATH="${SCRIPT_DIR}/thirdparty/rknn/lib:${SCRIPT_DIR}/thirdpar
 
 cd "${SCRIPT_DIR}"
 echo "Running mode: ${MODE}"
+echo "Gyro shake detection: ${GYRO_ENABLED}"
 echo "Running: ${APP_PATH} -c ${CONFIG_PATH}"
 exec "${APP_PATH}" -c "${CONFIG_PATH}"

@@ -6,7 +6,7 @@
 
 > **English** | [中文](#low-power-detection-1)
 
-A smart surveillance system that runs in low‑FPS standby mode and automatically switches to high‑FPS recording with real‑time behavior analysis when a person approaches. Features 4‑channel **2×2 composite recording** with full hardware acceleration (MPP + RGA + NPU).
+A smart surveillance system that runs in low‑FPS standby mode and automatically switches to high‑FPS recording when a person approaches **or vehicle shaking is detected** (via gyroscope). Features 4‑channel **2×2 composite recording** with full hardware acceleration (MPP + RGA + 3‑core NPU).
 
 ---
 
@@ -20,6 +20,7 @@ A smart surveillance system that runs in low‑FPS standby mode and automaticall
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
 - [Build from Source](#build-from-source)
+- [Testing](#testing)
 - [Roadmap](#roadmap)
 - [License](#license)
 
@@ -27,36 +28,45 @@ A smart surveillance system that runs in low‑FPS standby mode and automaticall
 
 ## Overview
 
-**Low Power Detection** is a C++ smart surveillance pipeline designed for the **Rockchip RK3588** embedded platform. It supports 4‑channel video capture (RTSP cameras or local MP4 files), NPU‑accelerated person detection, and automatic alert recording — with a focus on low power consumption and modular architecture.
+**Low Power Detection** is a C++ smart surveillance pipeline designed for the **Rockchip RK3588** embedded platform. It supports 4‑channel video capture (RTSP cameras, MIPI/USB V4L2, or local MP4 files), **3‑core NPU parallel person detection**, and automatic alert recording — with a focus on low power consumption and modular architecture.
 
 ### State Machine
 
 ```
-  ┌──────────┐  person approaches    ┌──────────┐
-  │  WATCH   │ ──────────────────▶   │  ALERT   │
-  │ 值守     │                       │ 报警     │
-  │ skip=10  │   ◀────────────────── │ skip=1   │
-  │ ~3 fps   │  no person for 2s     │ ~25 fps  │
-  └──────────┘                        └──────────┘
-                                           │
-                               ┌───────────┴───────────┐
-                               │  RGA 2x2 compose       │
-                               │  4×640x640 → 1280x1080 │
-                               └───────────┬───────────┘
-                                           │
-                               ┌───────────┴───────────┐
-                               │  MPP H.264 encode      │
-                               │  + FFmpeg MP4 mux      │
-                               └───────────┬───────────┘
-                                           │
-                               ┌───────────┴───────────┐
-                               │  RTMP push (post-alert)│
-                               └───────────────────────┘
+  ┌──────────┐  person close OR shaking   ┌──────────┐
+  │  WATCH   │ ────────────────────────▶   │  ALERT   │
+  │ 值守     │                             │ 报警     │
+  │ skip=10  │   ◀─────────────────────── │ skip=1   │
+  │ ~3 fps   │  no person + no shake      │ ~25 fps  │
+  └──────────┘  for hold_time ms           └──────────┘
+                                                 │
+                                     ┌───────────┴───────────┐
+                                     │  RGA 2x2 compose       │
+                                     │  4×640x640 → 1280x1080 │
+                                     └───────────┬───────────┘
+                                                 │
+                                     ┌───────────┴───────────┐
+                                     │  MPP H.264 encode      │
+                                     │  + FFmpeg MP4 mux      │
+                                     └───────────┬───────────┘
+                                                 │
+                                     ┌───────────┴───────────┐
+                                     │  RTMP push (post-alert)│
+                                     └───────────────────────┘
 ```
 
 - **WATCH** — Low‑FPS standby: skips frames, runs inference every 10th frame (~3 fps inference), minimizes NPU/power usage.
 - **ALERT** — Full‑FPS vigilance: runs inference on every frame, composes 4‑channel 2×2 grid (1280×1080), records via MPP hardware encoding.
-- **Transition** — **Global state**: any channel detects a close person → ALERT. All channels clear for 2s → WATCH.
+- **Transition** — Global state: **any channel detects a close person OR gyroscope detects shaking** → ALERT. All channels clear + no shaking for hold_time → WATCH.
+
+### Alert Trigger Sources
+
+| Trigger | Source | Detection Method |
+|---------|--------|-----------------|
+| Person proximity | NPU inference (per channel) | BBox area ratio > `proximity_area_ratio` |
+| Vehicle shaking | SH3001/L3G4200D gyroscope | 3‑axis angular velocity magnitude > threshold |
+
+Both sources feed into the same state machine — if **either** fires, ALERT is entered and maintained until **both** are clear for `alert_hold_time_ms`.
 
 ---
 
@@ -64,17 +74,17 @@ A smart surveillance system that runs in low‑FPS standby mode and automaticall
 
 | Feature | Description |
 |---------|-------------|
-| **Multi‑channel** | Up to 4 independent camera inputs |
-| **Dual capture mode** | RTSP/V4L2 cameras **or** local MP4 files |
-| **NPU inference** | Rockchip RKNN NPU acceleration (3‑core) |
+| **Multi‑channel** | Up to 4 independent camera inputs (RTSP/MIPI/USB/MP4) |
+| **3‑core NPU parallel** | 3 RknnDetector instances bound to NPU Core 0/1/2, ThreadPool parallel dispatch |
 | **Hardware codec** | MPP hardware decode (H.264/H.265) + encode |
-| **RGA image processing** | Hardware resize, color conversion, 2×2 composition |
+| **RGA image processing** | Hardware resize, color conversion, 2×2 composition (CPU fallback) |
 | **2×2 composite recording** | 4 channels merged into single 1280×1080 MP4 |
 | **Smart recording** | Auto‑triggered MPP‑encoded MP4 clips on alert |
 | **RTMP streaming** | Push recorded clips via RTMP |
 | **Person tracking** | IoU‑based multi‑object tracker |
-| **Behavior analysis** | Heuristic approach/departure/lingering detection |
-| **Decoupled modules** | Capture, Inference, Streaming are independent threads |
+| **Behavior analysis** | 6 heuristic labels: approaching/departing/close/stationary/lingering/detected |
+| **Gyro shake detection** | 3‑axis angular velocity → magnitude → debounce → shaking state |
+| **Decoupled modules** | Capture, Inference, Gyro, Pipeline are independent threads |
 | **File‑based config** | `.config` key=value format, no recompile needed |
 | **RGA fallback** | All RGA operations gracefully degrade to OpenCV CPU paths |
 
@@ -86,50 +96,91 @@ A smart surveillance system that runs in low‑FPS standby mode and automaticall
 ┌──────────────────────────────────────────────────────────────────┐
 │                       main.cpp (entry)                            │
 │  1. Load AppConfig singleton (.config file)                       │
-│  2. Create Pipeline (Capture + Inference + Record + Stream)       │
-│  3. Start all threads, wait for exit signal                       │
+│  2. Create Pipeline (Capture + Inference + Gyro + Record + Stream)│
+│  3. Start all threads, wait for SIGINT/SIGTERM                    │
 └──────────────────────────────────────────────────────────────────┘
                               │
       ┌───────────────────────┼───────────────────────┐
       ▼                       ▼                       ▼
-┌───────────┐  ChannelFrame  ┌───────────┐  StreamTask  ┌───────────┐
-│  Capture  │───FrameBuffer──▶│ Inference │───FrameBuffer──▶│ Streaming │
-│ & Decode  │                │ & Analyze │              │ (RTMP)    │
-│ 4 channels│                │  (NPU)    │              │           │
-└───────────┘                └─────┬─────┘              └───────────┘
-                                   │
-                         InferResult callback
-                                   ▼
-                          ┌───────────────┐
-                          │   Pipeline    │
-                          │  State Machine│
-                          │  + composeGrid│
-                          └───────┬───────┘
-                                  │ ALERT: composite frame
-                                  ▼
-                          ┌───────────────┐
-                          │   Recording   │
-                          │  MPP enc +    │
-                          │  FFmpeg MP4   │
-                          └───────────────┘
+┌───────────┐  ChannelFrame  ┌─────────────────┐  StreamTask  ┌───────────┐
+│  Capture  │───FrameBuffer──▶│  InferenceEngine │───callback──▶│ Streaming │
+│ & Decode  │  (per channel) │                  │             │ (RTMP)    │
+│ 4 channels│                │ Phase 1: parallel│             └───────────┘
+└───────────┘                │  NPU detection   │
+                             │  (3 NPU cores)   │
+┌───────────┐                │                  │
+│  Gyro     │───isShaking()─▶│ Phase 2: track + │
+│  Reader   │                │  proximity +     │
+│ (~20Hz)   │                │  behavior + draw │
+└───────────┘                └────────┬────────┘
+                                      │
+                            InferResult callback
+                                      ▼
+                             ┌───────────────┐
+                             │   Pipeline    │
+                             │  State Machine│
+                             │  + composeGrid│
+                             └───────┬───────┘
+                                     │ ALERT: composite frame
+                                     ▼
+                             ┌───────────────┐
+                             │   Recording   │
+                             │  MPP enc +    │
+                             │  FFmpeg MP4   │
+                             └───────────────┘
 ```
+
+### Multi‑NPU Parallel Inference
+
+```
+┌────────────────────────────────────────────┐
+│         InferenceEngine::inferLoop()        │
+│                                             │
+│  Phase 1: Collect frames from 4 channels    │
+│    channel 0 ──► round-robin ──► NPU Core 0 │
+│    channel 1 ──► round-robin ──► NPU Core 1 │
+│    channel 2 ──► round-robin ──► NPU Core 2 │
+│    channel 3 ──► round-robin ──► NPU Core 0 │──► dpool::ThreadPool (4 threads)
+│         │         (mutex per detector)       │
+│         └──────── 3 futures pending ────────┘
+│                                             │
+│  Phase 2: Collect futures, sequential       │
+│    per-channel: track → proximity →         │
+│    behavior → draw boxes → callback         │
+└────────────────────────────────────────────┘
+```
+
+Each NPU core has its **own** `rknn_context` (separate `rknn_init` + `rknn_set_core_mask`), loaded with the same `person_detect.rknn` model. The 4th channel round‑robins to the first available core, blocked by mutex until that core is free.
 
 ### Hardware Acceleration Stack
 
 ```
-MPP decode  →  RGA (YUV→BGR)  →  RGA (resize+RGB)  →  NPU (rknn_run)
-  (H.264)       (stream_loader)      (rknn_detector)       (inference)
+MPP decode  →  RGA (YUV→BGR)  →  RGA (resize+RGB)  →  NPU (rknn_run) × 3 cores
+  (H.264)       (stream_loader)      (rknn_detector)       (parallel inference)
 
 RGA (4 × 640→540 tile)  →  MPP encode (H.264)  →  FFmpeg MP4 / RTMP
   (pipeline composeGrid)     (recorder/pusher)        (output)
 ```
 
+### Thread Model
+
+| Thread | Count | Role |
+|--------|-------|------|
+| Capture | 1 per channel | Demux + MPP decode + RGA YUV→BGR → FrameBuffer |
+| Inference | 1 main + ThreadPool(4) | Poll channels, dispatch NPU tasks, collect results |
+| NPU worker | Pool threads, ≤3 active | Run `rknn_run()` on assigned NPU core (mutex‑protected) |
+| Gyro reader | 1 (optional) | Read `/dev/input/eventX` at ~20Hz, update shaking state |
+| Stream pusher | 1 | Blocking wait on StreamTask queue, FFmpeg RTMP push |
+| Main | 1 | Wait for exit signal |
+
 ### Decoupling Strategy
 
 | Boundary | Mechanism | Communication |
 |----------|-----------|-------------|
-| Capture ↔ Inference | `FrameBuffer<T>` (bounded blocking queue) | Producer‑consumer, back‑pressure |
-| Inference → Pipeline | Callback (`std::function`) | Synchronous notification per frame |
+| Capture ↔ Inference | `FrameBuffer<ChannelFrame>` (bounded blocking queue) | Producer‑consumer, back‑pressure |
+| Inference → Pipeline | Callback (`std::function<void(InferResult)>`) | Synchronous notification per frame per channel |
+| Gyro → Pipeline | `GyroReader::isShaking()` (atomic bool) | Lock‑free poll in `onInferResult()` |
+| Pipeline → Recording | `Recorder::write(cv::Mat)` | Direct call during ALERT |
 | Pipeline → Streaming | `FrameBuffer<StreamTask>` (file‑path queue) | Push file path, wake streaming thread |
 | Config ↔ All modules | `AppConfig` singleton | Read‑only after load |
 
@@ -138,28 +189,35 @@ RGA (4 × 640→540 tile)  →  MPP encode (H.264)  →  FFmpeg MP4 / RTMP
 ## Data Flow
 
 ```
-Per‑frame journey (CAMERA mode):
+Per‑frame journey (CAMERA mode, one channel):
 
 ① FFmpeg demux        RTSP → av_read_frame → AVPacket (H.264)
 ② MPP HW decode       → NV12 DMA frame
 ③ RGA YUV→BGR         → cv::Mat BGR (1920×1080) → FrameBuffer[ch]
 
-④ RGA preprocess      1920×1080 → 640×640 BGR → RGA BGR→RGB
-⑤ NPU inference        rknn_run → int8 tensor
-⑥ Postprocess          NMS + coord map → 640×640 pixel boxes
-⑦ Draw boxes           on 640×640 BGR image
-⑧ Track + Proximity    IoU + area_ratio analysis
+④ CaptureManager::tryGetFrame(ch)  →  ChannelFrame received
+⑤ [Phase 1 — ThreadPool] RGA preprocess 1920×1080→640×640 BGR→RGB
+⑥ [Phase 1 — ThreadPool] NPU rknn_run on assigned core → float tensor
+⑦ [Phase 1 — ThreadPool] Postprocess: NMS + coord map → DetectResult
 
-⑨ Pipeline             WATCH: store frame, check close
-                       ALERT: composeGrid + Recorder.write
+⑧ [Phase 2 — main thread] convertDetections → std::vector<Track>
+⑨ [Phase 2 — main thread] IoU tracker update
+⑩ [Phase 2 — main thread] Proximity (bbox area ratio)
+⑪ [Phase 2 — main thread] Behavior (approach speed analysis)
+⑫ [Phase 2 — main thread] Draw boxes on 640×640 display frame
 
-⑩ RGA compose          4 × imresize(640×640 → 640×540 tile)
-                        → 2×2 grid 1280×1080 BGR
+⑬ Pipeline::onInferResult(result):
+      check result.alert_triggered   (person close)
+      check gyro_reader_->isShaking() (vehicle shaking)
+      should_alert = person OR shake
 
-⑪ MPP HW encode        BGR → RGA YUV420P → H.264 NAL
-⑫ FFmpeg mux           H.264 → MP4 file (clips/alert_xxx.mp4)
+⑭ WATCH: store frame; if should_alert → enterAlert()
+⑮ ALERT: refresh timestamp if should_alert;
+      composeGrid (4×640×640 → RGA tile → 1280×1080);
+      Recorder.write(composite);
+      if shouldExitAlert (no person + no shake for hold_time) → exitAlert()
 
-⑬ RTMP push            (post‑alert) MP4 → RTMP server
+⑯ exitAlert: MPP encode flush → FFmpeg MP4 mux → StreamPusher RTMP push
 ```
 
 ---
@@ -170,68 +228,84 @@ Per‑frame journey (CAMERA mode):
 low_power_detection/
 ├── README.md
 ├── LICENSE
-├── CMakeLists.txt                   # Build configuration
-├── default.config                   # Default configuration template
-├── todo.md                          # Implementation roadmap (Chinese)
+├── change.log                        # Detailed change history
+├── CMakeLists.txt                    # Build configuration (C++17, GLOB_RECURSE)
+├── build_rk3588.sh                   # Cross-compilation script (aarch64)
+├── run.sh                            # Multi-mode launcher
+├── default.config                    # Default configuration template
+├── mp4.config / mp4_one.config       # Offline test configs
+├── todo.md
 │
 ├── src/
-│   ├── README.md                    # main.cpp flow documentation
-│   ├── main.cpp                     # Entry point
+│   ├── main.cpp                      # Entry point: parse args, start Pipeline
 │   │
 │   ├── config/
-│   │   ├── README.md
-│   │   ├── app_config.h             # Singleton config (CaptureMode: CAMERA/FILE)
-│   │   └── app_config.cpp           # .config file parser
+│   │   ├── app_config.h              # Singleton: all config fields + parse
+│   │   └── app_config.cpp            # .config key=value parser + defaults
 │   │
 │   ├── capture/
-│   │   ├── README.md
-│   │   ├── capture_manager.h/.cpp   # Multi‑channel manager (auto‑select mode)
-│   │   ├── stream_loader.h/.cpp     # CAMERA: FFmpeg demux + MPP decode + RGA YUV→BGR
-│   │   └── file_reader.h/.cpp       # FILE: OpenCV VideoCapture MP4 reader
+│   │   ├── capture_manager.h/.cpp    # Multi‑channel manager (4 modes)
+│   │   ├── stream_loader.h/.cpp      # RTSP: FFmpeg demux + MPP decode + RGA
+│   │   ├── file_reader.h/.cpp        # MP4: OpenCV VideoCapture reader
+│   │   ├── local_camera_reader.h/.cpp # MIPI/USB: V4L2 capture
+│   │   ├── v4l2_capture.h/.cpp       # V4L2 MMAP buffer management
+│   │   ├── bgr_frame.h/.cpp          # BGR frame workspace
+│   │   └── rga_convert.h/.cpp        # RGA YUV→BGR conversion
 │   │
 │   ├── inference/
-│   │   ├── README.md
-│   │   ├── rknn_detector.h/.cpp     # RKNN NPU detector (RGA preprocess + NMS)
-│   │   ├── tracker.h/.cpp           # IoU multi‑object tracker
-│   │   └── inference_engine.h/.cpp  # Orchestrates detect→track→analyze→draw
+│   │   ├── rknn_detector.h/.cpp      # Single‑core RKNN detector (load→preprocess→infer→NMS)
+│   │   ├── tracker.h/.cpp            # IoU multi‑object tracker (per channel)
+│   │   └── inference_engine.h/.cpp   # Multi‑NPU orchestrator:
+│   │                                   #   3×RknnDetector (Core 0/1/2)
+│   │                                   #   Phase 1: ThreadPool parallel dispatch
+│   │                                   #   Phase 2: sequential track/proximity/behavior
+│   │
+│   ├── sensors/
+│   │   ├── gyro_reader.h             # Gyro reader: device scan + calibration + read loop
+│   │   └── gyro_reader.cpp           # Shaking detection: magnitude + debounce state machine
 │   │
 │   ├── analysis/
-│   │   ├── README.md
-│   │   ├── proximity.h/.cpp         # Proximity (bbox area ratio + linear regression)
-│   │   └── behavior.h/.cpp          # Behavior analysis (6 heuristic labels)
+│   │   ├── proximity.h/.cpp          # BBox area ratio + linear regression → close/far
+│   │   └── behavior.h/.cpp           # 6 heuristic labels from track history
 │   │
 │   ├── recording/
-│   │   ├── README.md
-│   │   └── recorder.h/.cpp          # MPP H.264 encode + FFmpeg MP4 mux
+│   │   └── recorder.h/.cpp           # MPP H.264 encode + FFmpeg MP4 mux
 │   │
 │   ├── streaming/
-│   │   ├── README.md
-│   │   └── stream_pusher.h/.cpp     # RTMP pusher (read MP4 → FFmpeg RTMP)
+│   │   └── stream_pusher.h/.cpp      # RTMP pusher (post‑alert MP4 → FFmpeg RTMP)
 │   │
 │   ├── pipeline/
-│   │   ├── README.md
-│   │   └── pipeline.h/.cpp          # Global WATCH/ALERT state machine + RGA 2x2 compose
+│   │   └── pipeline.h/.cpp           # Global WATCH/ALERT state machine + RGA 2×2 compose
 │   │
 │   └── utils/
-│       ├── README.md
-│       ├── types.h                  # Shared data types (Track, ChannelFrame, ...)
-│       ├── frame_buffer.h           # Thread‑safe bounded blocking queue
-│       ├── logger.h                 # Timestamped logging macros
-│       ├── performance.h            # Performance timer
-│       ├── memory_pool.hpp          # Pre‑allocated memory pool
-│       ├── thread_pool.hpp          # Worker thread pool
-│       ├── dma_alloc.h/.cpp         # DMA32 heap allocator (/dev/dma_heap/...)
-│       ├── rga_helper.h/.cpp        # RGA hardware wrapper (resize/cvtColor + fallback)
-│       ├── mpp_decoder.h/.cpp       # MPP hardware decoder (rk_mpi)
-│       └── mpp_encoder.h/.cpp       # MPP hardware encoder (BGR→YUV RGA + H.264)
+│       ├── types.h                   # Shared types: Track, ChannelFrame, InferResult, ...
+│       ├── frame_buffer.h            # Thread‑safe bounded blocking queue
+│       ├── logger.h                  # Timestamped logging macros
+│       ├── performance.h             # Per‑stage timing instrumentation
+│       ├── memory_pool.hpp           # Pre‑allocated fixed‑size block allocator
+│       ├── thread_pool.hpp           # Dynamic worker thread pool (dpool::ThreadPool)
+│       ├── dma_alloc.h/.cpp          # DMA32 heap allocator (/dev/dma_heap/...)
+│       ├── rga_helper.h/.cpp         # RGA wrapper (resize/cvtColor + CPU fallback)
+│       ├── mpp_decoder.h/.cpp        # MPP hardware decoder (rk_mpi)
+│       └── mpp_encoder.h/.cpp        # MPP hardware encoder (BGR→YUV RGA + H.264)
 │
-├── models/                          # RKNN model files
-└── third_party/                     # Third‑party libraries (symlinks)
-    ├── rknn/
-    ├── mpp/
-    ├── rga/
-    ├── ffmpeg-lite/
-    └── opencv4-1/
+├── models/
+│   └── person_detect.rknn            # YOLOv8 person detection model (640×640)
+│
+├── docs/
+│   └── six_axsis/                    # Gyro sensor reference code (driver interface)
+│       ├── gyroApp.c                 # Gyro read example (L3G4200D / SH3001)
+│       ├── accelApp.c                # Accelerometer read example
+│       ├── sh3001.h                  # SH3001 register definitions
+│       ├── sh3001_gyro.c             # SH3001 gyro driver
+│       └── sh3001_acc.c             # SH3001 accelerometer driver
+│
+└── thirdparty/                       # Third‑party libraries (symlinks to SDK)
+    ├── rknn/                         # librknn_api.so, librknnrt.so
+    ├── mpp/                          # librockchip_mpp.so
+    ├── rga/                          # librga.so
+    ├── ffmpeg-lite/                  # libavcodec, libavformat, libavutil
+    └── opencv4-1/                    # libopencv_core, imgproc, videoio
 ```
 
 ---
@@ -244,6 +318,7 @@ low_power_detection/
 - **Software**: Linux (aarch64), C++17 compiler, CMake 3.10+
 - **Libraries**: RKNN, MPP, RGA, FFmpeg‑lite, OpenCV 4.x
 - **Devices**: `/dev/rknpu`, `/dev/mpp_service`, `/dev/rga`, `/dev/dma_heap/system-uncached-dma32`
+- **Gyro (optional)**: `/dev/gyrosensor`, `/sys/class/sensor_class/gyro_calibration`, `/dev/input/event*` with name "gyro"
 
 ### 1. Clone
 
@@ -254,17 +329,15 @@ cd low_power_detection
 
 ### 2. Setup Third‑party Libraries
 
-Create symlinks in `third_party/` pointing to your SDK paths:
+Create symlinks in `thirdparty/` pointing to your SDK paths:
 
 ```bash
-ln -s /path/to/rknn_api          third_party/rknn
-ln -s /path/to/mpp               third_party/mpp
-ln -s /path/to/rga               third_party/rga
-ln -s /path/to/ffmpeg-lite       third_party/ffmpeg-lite
-ln -s /path/to/opencv4-1         third_party/opencv4-1
+ln -s /path/to/rknn_api          thirdparty/rknn
+ln -s /path/to/mpp               thirdparty/mpp
+ln -s /path/to/rga               thirdparty/rga
+ln -s /path/to/ffmpeg-lite       thirdparty/ffmpeg-lite
+ln -s /path/to/opencv4-1         thirdparty/opencv4-1
 ```
-
-Or set environment variables: `RKNN_API_PATH`, `MPP_PATH`, `RGA_PATH`, `FFMPEG_ROOT`, `OPENCV_ROOT`.
 
 ### 3. Place Model
 
@@ -278,22 +351,33 @@ cp /path/to/your_person_detect.rknn models/person_detect.rknn
 # For 4× RTSP cameras: edit camera0_url ~ camera3_url
 # For 4× MP4 files (offline testing):
 #   camera{N}_mode = file
-#   camera{N}_url  = assets/videos/channel{N}.mp4
+#   camera{N}_url  = video/test{N}.mp4
+# For gyro shake detection:
+#   gyro_enabled = true
 ```
 
 ### 5. Build
 
 ```bash
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc)
+./build_rk3588.sh                  # cross-compile for RK3588 aarch64
+# or natively on the device:
+mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j$(nproc)
 ```
 
 ### 6. Run
 
 ```bash
-./lowpower_detection                          # uses default.config
-./lowpower_detection -c /path/to/my.config    # custom config
+# Default config
+./run.sh
+
+# 4 MP4 files (offline test)
+./run.sh --mp4
+
+# MIPI camera with gyro shake detection
+./run.sh --mipi --gyro
+
+# Custom config
+./low_power_detection -c /path/to/my.config
 ```
 
 ---
@@ -311,22 +395,48 @@ camera0_url = rtsp://admin:pass@192.168.1.101:554/stream
 
 # Local MP4 file (CPU soft decode, for offline testing)
 camera1_mode = file
-camera1_url = assets/videos/channel1.mp4
+camera1_url = video/test1.mp4
+
+# MIPI camera (V4L2 raw capture)
+camera2_mode = mipi
+camera2_url = /dev/video44
+camera2_width = 3840
+camera2_height = 2160
+camera2_pixel_format = nv12
+
+# USB camera (V4L2 raw capture)
+camera3_mode = usb
+camera3_url = /dev/video81
+camera3_pixel_format = yuyv
 ```
 
 ### Key Parameters
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `img_size` | 640 | NPU model input size |
+| `img_size` | 640 | NPU model input size (640×640) |
+| `conf_threshold` | 0.4 | Detection confidence threshold |
+| `nms_threshold` | 0.45 | NMS IoU threshold |
 | `proximity_area_ratio` | 0.12 | BBox area > 12% → "close" |
-| `alert_hold_time_ms` | 2000 | Ms without person before exiting ALERT |
-| `watch_frame_skip` | 10 | Infer every 10th frame in WATCH |
+| `alert_hold_time_ms` | 2000 | Ms without any trigger before exiting ALERT |
+| `watch_frame_skip` | 10 | Infer every 10th frame in WATCH mode |
 | `output_width` | 1280 | 2×2 composite width (2 × 640 tile) |
 | `output_height` | 1080 | 2×2 composite height (2 × 540 tile) |
 | `stream_bitrate` | 2000000 | Recording/push bitrate (2 Mbps) |
 | `enable_rtmp` | true | Enable RTMP streaming after alert |
-| `npu_core_mask` | 0 | NPU core: 0=auto, 1~3=specific core |
+| `npu_core_mask` | 0 | NPU core: 0=auto (3‑core parallel), 1~3=specific core |
+
+### Gyro Shake Detection Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `gyro_enabled` | false | Enable gyroscope shake detection |
+| `gyro_shake_threshold` | 15.0 | Angular velocity magnitude threshold (°/s) |
+| `gyro_shake_confirm_ms` | 200 | How long magnitude must stay above threshold to confirm shaking |
+| `gyro_shake_quiet_ms` | 2000 | How long magnitude must stay below threshold to end shaking |
+| `gyro_device` | (auto) | Manual input device path (empty = auto‑scan `/dev/input/event*`) |
+| `gyro_misc_device` | `/dev/gyrosensor` | Misc control device for sensor enable/disable |
+| `gyro_calib_sysfs` | `/sys/class/sensor_class/gyro_calibration` | Calibration sysfs node |
 
 ---
 
@@ -335,14 +445,23 @@ camera1_url = assets/videos/channel1.mp4
 ### Cross‑compilation (for RK3588)
 
 ```bash
+./build_rk3588.sh                                    # Release build
+./build_rk3588.sh --tests                            # Build with tests
+./build_rk3588.sh --clean --tests                    # Clean build with tests
+
+# Manual cmake invocation:
 cmake .. \
-  -DCMAKE_TOOLCHAIN_FILE=/path/to/aarch64-toolchain.cmake \
+  -DCMAKE_SYSTEM_NAME=Linux \
+  -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+  -DCMAKE_C_COMPILER=/path/to/aarch64-none-linux-gnu-gcc \
+  -DCMAKE_CXX_COMPILER=/path/to/aarch64-none-linux-gnu-g++ \
   -DCMAKE_BUILD_TYPE=Release \
-  -DRKNN_API_PATH=/path/to/rknn \
-  -DMPP_PATH=/path/to/mpp \
-  -DRGA_PATH=/path/to/rga \
-  -DFFMPEG_ROOT=/path/to/ffmpeg-lite \
-  -DOPENCV_ROOT=/path/to/opencv4-1
+  -DTHIRD_PARTY_ROOT=../thirdparty \
+  -DRKNN_PATH=../thirdparty/rknn \
+  -DMPP_PATH=../thirdparty/mpp \
+  -DRGA_PATH=../thirdparty/rga \
+  -DFFMPEG_PATH=../thirdparty/ffmpeg-lite \
+  -DOPENCV_PATH=../thirdparty/opencv4-1
 make -j$(nproc)
 ```
 
@@ -350,8 +469,8 @@ make -j$(nproc)
 
 | Library | Purpose | Source |
 |---------|---------|--------|
-| `librknnrt.so` | NPU runtime | Rockchip SDK |
-| `librockchip_mpp.so` | HW codec | Rockchip SDK |
+| `librknnrt.so` | NPU runtime (3‑core parallel inference) | Rockchip SDK |
+| `librockchip_mpp.so` | HW codec (H.264 decode + encode) | Rockchip SDK |
 | `librga.so` | HW image processing (resize/cvtcolor/compose) | Rockchip SDK |
 | `ffmpeg-lite` | Demux RTSP/RTMP, MP4 mux, RTMP push | Rockchip SDK / self‑build |
 | OpenCV 4.x | Image processing, VideoCapture (FILE mode) | Rockchip SDK / self‑build |
@@ -366,9 +485,8 @@ make -j$(nproc)
 ### Build Tests
 
 ```bash
-cd build
-cmake .. -DBUILD_TESTS=ON
-make -j$(nproc)
+./build_rk3588.sh --tests
+# or: cd build && cmake .. -DBUILD_TESTS=ON && make -j$(nproc)
 ```
 
 Seven test targets will be built under `build/test/`.
@@ -395,7 +513,7 @@ Sustained load to validate throughput and resource stability.
 
 ### Hyperparameter Sweep
 
-Cartesian‑product traversal of detection thresholds to find the optimal parameter set for a given MP4 input.
+Cartesian‑product traversal of detection thresholds to find the optimal parameter set.
 
 ```bash
 ./test_param_sweep <mp4_file> [max_combinations]
@@ -426,19 +544,20 @@ Total: **72 combinations** (~24 minutes for a 15‑second video).
 - [x] Header interfaces for all modules
 - [x] DMA allocator + RGA helper (hardware resize/cvtColor wrapper)
 - [x] MPP decoder + encoder (hardware H.264 codec)
-- [x] StreamLoader (FFmpeg + MPP) + FileReader (OpenCV)
+- [x] StreamLoader (FFmpeg + MPP) + FileReader (OpenCV) + V4L2 capture (MIPI/USB)
 - [x] RKNN NPU detector (RGA preprocess + YOLOv8 NMS)
+- [x] Multi‑NPU parallel inference (3×RknnDetector on Core 0/1/2, ThreadPool dispatch)
 - [x] Tracker (IoU) + Proximity + Behavior analysis
-- [x] InferenceEngine (orchestrate per‑channel pipeline)
-- [x] Pipeline state machine (global WATCH ↔ ALERT)
+- [x] InferenceEngine (two‑phase parallel detect → sequential post‑process)
+- [x] Pipeline state machine (global WATCH ↔ ALERT, person OR shake trigger)
 - [x] RGA 2×2 composition (4×640×640 → 1280×1080)
 - [x] Recorder (MPP encode + FFmpeg MP4 mux)
 - [x] StreamPusher (FFmpeg RTMP push)
-- [x] All subdirectory README.md documentation
+- [x] Gyro shake detection (SH3001/L3G4200D via Linux input subsystem)
+- [x] `run.sh` multi‑mode launcher (mp4/mipi/usb/mixed/sweep + --gyro)
+- [x] Module tests + stress tests + hyperparameter sweep (7 test targets)
 - [ ] End‑to‑end integration test on RK3588
 - [ ] Performance benchmarking & optimization
-
-Detailed plan (Chinese): [todo.md](todo.md)
 
 ---
 
@@ -452,13 +571,35 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
 
 > 中文 | [English](#low-power-detection)
 
-低功耗智能检测系统 — 低帧率值守，有人靠近时自动切换高帧率录像 + 行为分析。支持 **4 路 2×2 合成录像**，全硬件加速 (MPP + RGA + NPU)。
+低功耗智能检测系统 — 低帧率值守，有人靠近**或车身晃动**时自动切换高帧率录像 + 行为分析。支持 **4 路 2×2 合成录像**，全硬件加速 (MPP + RGA + 三核 NPU 并行)。
 
 ## 概述
 
-**Low Power Detection** 是一个面向瑞芯微 **RK3588** 嵌入式平台的 C++ 智能监控管道。支持 4 路视频采集（RTSP 摄像头或本地 MP4 文件）、NPU 加速人体检测、自动告警录像 — 聚焦低功耗与模块化架构。
+**Low Power Detection** 是一个面向瑞芯微 **RK3588** 嵌入式平台的 C++ 智能监控管道。支持 4 路视频采集（RTSP 摄像头、MIPI/USB V4L2 或本地 MP4 文件）、**三核 NPU 并行**人体检测、陀螺仪晃动检测、自动告警录像 — 聚焦低功耗与模块化架构。
 
-**状态机**：WATCH（低帧率值守，每 10 帧推理一次）↔ ALERT（全帧率 2×2 合成录像，MPP 编码 1280×1080 MP4）。全局状态：任意通道检测到靠近→ALERT，全部通道无人 2s→WATCH。
+### 状态机
+
+```
+  ┌──────────┐  有人靠近 OR 晃动    ┌──────────┐
+  │  WATCH   │ ──────────────────▶   │  ALERT   │
+  │ 值守     │                       │ 报警     │
+  │ skip=10  │   ◀───────────────── │ skip=1   │
+  │ ~3 fps   │  无人 + 无晃动 持续   │ ~25 fps  │
+  └──────────┘  hold_time ms          └──────────┘
+```
+
+- **WATCH** — 低帧率监控，每 10 帧推理一次，降低 NPU 功耗
+- **ALERT** — 全帧率 2×2 合成录像 (1280×1080)，MPP 硬件编码
+- **触发条件** — 全局状态：任意通道有人靠近 **或** 陀螺仪检测到晃动 → ALERT；全部通道无靠近 **且** 晃动停止持续 hold_time → WATCH
+
+### 告警触发源
+
+| 触发源 | 数据来源 | 检测方式 |
+|--------|---------|---------|
+| 人体靠近 | NPU 推理 (每通道) | BBox 面积占比 > `proximity_area_ratio` |
+| 车身晃动 | SH3001/L3G4200D 陀螺仪 | 三轴角速度合成幅值 > 阈值 |
+
+两个来源均可独立触发和维持 ALERT，只有两者都消失且超过 hold_time 才退出。
 
 ## 硬件加速
 
@@ -466,44 +607,65 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
 |------|------|------|
 | MPP | `/dev/mpp_service` | H.264 硬解码 + 硬编码 |
 | RGA | `/dev/rga` | YUV→BGR 转换 + 推理预处理 (resize+RGB) + 2×2 合成 |
-| NPU | `/dev/rknpu` | YOLOv8 人体检测推理 |
+| NPU ×3 | `/dev/rknpu` | YOLOv8 人体检测 (3 核并行, ThreadPool 调度) |
+| Gyro | `/dev/input/event*` | 六轴陀螺仪角速度采集 (~20Hz) |
 
 所有 RGA 操作均有 CPU (OpenCV) 自动回退。
+
+## 多 NPU 并行推理
+
+```
+InferenceEngine:
+  3 个 RknnDetector 实例, 每个绑定独立 NPU 核心 (Core 0/1/2)
+  每核加载同一 person_detect.rknn 模型, 独立 rknn_context
+
+  inferLoop:
+    Phase 1: 轮询 4 路 FrameBuffer → ThreadPool 并行提交
+             4 路 → 3 核心轮询分配 + 互斥锁保护
+    Phase 2: 收集检测结果 → 串行跟踪/靠近/行为/画框 (每路独立上下文)
+```
 
 ## 项目结构
 
 ```
 src/
-├── main.cpp                 # 程序入口 → 启动全管线
-├── config/                  # AppConfig 单例 (.config 解析)
-├── capture/                 # CaptureManager + StreamLoader + FileReader
-├── inference/               # RknnDetector + Tracker + InferenceEngine
-├── analysis/                # Proximity 靠近判断 + Behavior 行为分析
+├── main.cpp                 # 程序入口 → 解析参数 → 启动 Pipeline
+├── config/                  # AppConfig 单例 (.config 解析, 7 类配置项)
+├── capture/                 # CaptureManager + StreamLoader + FileReader + V4L2
+├── inference/               # RknnDetector + Tracker + InferenceEngine (多 NPU)
+├── sensors/                 # GyroReader (陀螺仪读取 + 晃动判定)
+├── analysis/                # Proximity 靠近判断 + Behavior 行为分析 (6 种标签)
 ├── recording/               # Recorder (MPP 编码 + FFmpeg MP4)
 ├── streaming/               # StreamPusher (RTMP 推流)
-├── pipeline/                # 全局状态机 + RGA 2×2 合成
-└── utils/                   # 公共工具 (DMA, RGA, MPP, FrameBuffer, ...)
+├── pipeline/                # 全局 WATCH/ALERT 状态机 + RGA 2×2 合成
+└── utils/                   # 公共工具 (DMA, RGA, MPP, FrameBuffer, ThreadPool, ...)
 ```
-
-每个子目录包含 `README.md` 详细说明。
 
 ## 关键特性
 
-    4 路独立采集，支持 RTSP 摄像头和 MP4 文件两种模式
-    RKNN NPU 推理，利用 RK3588 三核 NPU
-    MPP 硬件编解码，H.264/H.265 低功耗
-    WATCH/ALERT 双模式，WATCH→ALERT 立即切换，ALERT→WATCH 时间防抖 (2s)
-    模块解耦：采集、推理、推流独立线程，通过 FrameBuffer 通信
-    文件配置：.config 格式，无需重新编译
-
+- 4 路独立采集，支持 RTSP/MIPI/USB/MP4 四种模式
+- RK3588 **三核 NPU 并行**推理，ThreadPool 调度，3 个 RknnDetector 实例
+- MPP 硬件编解码，H.264/H.265 低功耗
+- **陀螺仪晃动检测**：三轴角速度 → 幅值 → 去抖 → 与人体检测联动
+- WATCH/ALERT 双模式，有人靠近 **或** 晃动 → 立即 ALERT，无人+无晃动 hold_time → WATCH
+- 模块解耦：采集、推理、陀螺仪、推流独立线程，通过 FrameBuffer/回调 通信
+- 文件配置：.config 格式，无需重新编译
+- run.sh 多模式启动器：mp4/mipi/usb/mixed/sweep + --gyro
 
 ## 构建
 
 ```bash
+./build_rk3588.sh                  # 交叉编译 (aarch64)
+
+# 或本地编译：
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j$(nproc)
-./lowpower_detection -c ../default.config
+
+# 运行
+./run.sh --mp4                     # 4 路 MP4 离线测试
+./run.sh --mipi --gyro             # MIPI 摄像头 + 陀螺仪晃动检测
+./low_power_detection -c default.config
 ```
 
 ## 测试
@@ -513,16 +675,10 @@ make -j$(nproc)
 ### 编译测试
 
 ```bash
-cd build
-cmake .. -DBUILD_TESTS=ON
-make -j$(nproc)
+./build_rk3588.sh --tests
 ```
 
-会在 `build/test/` 下生成 7 个测试可执行文件。
-
 ### 模块测试
-
-验证各模块独立功能。
 
 | 测试命令 | 覆盖内容 |
 |---------|---------|
@@ -533,35 +689,18 @@ make -j$(nproc)
 
 ### 压力测试
 
-持续负载以验证吞吐量和资源稳定性。
-
 | 测试命令 | 覆盖内容 |
 |---------|---------|
 | `./test_capture_stress <mp4> [路数] [秒]` | N 路 FileReader 并发读取、帧完整性、实际帧率 |
-| `./test_encoder_stress [帧数] [宽] [高] [码率]` | MppEncoder 持续编码 1000+ 帧、延迟分布 (p50/p95/p99)、GOP、码率 |
+| `./test_encoder_stress [帧数] [宽] [高] [码率]` | MppEncoder 持续编码 1000+ 帧、延迟分布 |
 
 ### 超参数扫描
-
-笛卡尔积遍历检测阈值，为给定 MP4 输入找到最优参数组合。
 
 ```bash
 ./test_param_sweep <mp4文件> [最大组合数]
 ```
 
-**扫描参数：**
-
-| 参数 | 值 | 数量 |
-|------|-----|------|
-| `conf_threshold` | 0.20, 0.30, 0.40, 0.50 | 4 |
-| `proximity_area_ratio` | 0.05, 0.08, 0.12, 0.15, 0.20 | 5 |
-| `watch_frame_skip` | 5, 10, 15 | 3 |
-| `nms_threshold` | 0.30, 0.45, 0.60 | 3 |
-
-共 **72 种组合**（15 秒视频约需 24 分钟）。
-
-**输出：**
-- `param_sweep_log.csv` — 每行一个组合: 参数值、`alert_triggered` (YES/NO)、ALERT 次数、生成的录像文件列表、运行时长
-- 终端摘要 — 按各参数分组统计 ALERT 触发率 + Top‑5 最易触发组合
+**扫描参数：** conf_threshold(4) × proximity_area_ratio(5) × watch_frame_skip(3) × nms_threshold(3) = **72 组合**
 
 ## 许可证
 

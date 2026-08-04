@@ -2,10 +2,15 @@
  * @file inference_engine.h
  * @brief 推理引擎 — 编排检测、跟踪、分析
  *
- * 轮询 CaptureManager 的 N 路 FrameBuffer，
- * 对每路独立运行: 检测 → 跟踪 → 靠近判断 → 行为分析
+ * 多 NPU 核心并行推理:
+ *   - 创建 N 个 RknnDetector 实例，分别绑定 NPU Core 0/1/2
+ *   - 通过 ThreadPool 并行提交推理任务到不同 NPU 核心
+ *   - 4 路 framebuffer → 3 个 NPU 核心轮询分配，互斥锁保护
  *
+ * 对每路独立运行: 检测 → 跟踪 → 靠近判断 → 行为分析
  * 通过回调通知 Pipeline 状态变化。
+ *
+ * 参考: mulcamera_capture (rknn_lite 多实例 + ThreadPool 并行调度)
  */
 
 #ifndef LOW_POWER_INFERENCE_ENGINE_H
@@ -26,6 +31,7 @@
 #include <functional>
 #include <vector>
 #include <mutex>
+#include <future>
 
 namespace lpd {
 
@@ -41,7 +47,7 @@ public:
     InferenceEngine(const InferenceEngine&) = delete;
     InferenceEngine& operator=(const InferenceEngine&) = delete;
 
-    /// 初始化
+    /// 初始化（3 个 NPU 核心各创建一个检测器实例）
     bool initialize(const AppConfig& config);
 
     /// 启动推理线程
@@ -58,15 +64,24 @@ public:
     bool isRunning() const { return running_.load(); }
 
 private:
+    /// 主推理循环：Phase 1 并行 NPU 检测 → Phase 2 串行后处理
     void inferLoop();
-    InferResult processFrame(const ChannelFrame& cframe);
+
+    /// 单帧后处理: 跟踪 → 靠近 → 行为 → 画框 (检测结果由外部传入)
+    InferResult processResult(const ChannelFrame& cframe, const DetectResult& det);
+
+    /// 转换检测框为 Track 格式
     std::vector<Track> convertDetections(const DetectResult& det);
 
     AppConfig config_;
     CaptureManager* capture_ = nullptr;  // 不拥有
 
-    // 检测器 (全局共享一个 RKNN 模型)
-    std::unique_ptr<RknnDetector> detector_;
+    // 多 NPU 检测器池（每个 NPU 核心一个实例）
+    static constexpr int MAX_NPU_CORES = 3;
+    std::unique_ptr<RknnDetector> detectors_[MAX_NPU_CORES];  // 预分配数组
+    std::mutex detector_mutexes_[MAX_NPU_CORES];              // std::mutex 不可移动，用数组
+    std::atomic<int> rr_counter_{0};                          // 轮询计数器
+    int num_detectors_ = 0;                                    // 实际成功初始化的检测器数量
 
     // 每路独立的跟踪器 + 分析器
     struct ChannelInferContext {
@@ -77,7 +92,7 @@ private:
     };
     std::vector<ChannelInferContext> channel_ctxs_;
 
-    // 线程池
+    // 线程池（用于并行提交多 NPU 推理任务）
     std::unique_ptr<dpool::ThreadPool> infer_pool_;
 
     // 推理线程

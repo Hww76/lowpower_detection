@@ -123,6 +123,17 @@ public:
     float behavior_approach_speed_thresh = 0.002f;
 
     // ================================================================
+    // 六轴传感器 (陀螺仪晃动检测)
+    // ================================================================
+    bool gyro_enabled = false;              // 是否启用陀螺仪晃动检测
+    float gyro_shake_threshold = 15.0f;     // 晃动角速度阈值 (°/s)
+    int gyro_shake_confirm_ms = 200;        // 晃动确认时间 (ms)
+    int gyro_shake_quiet_ms = 2000;         // 晃动停止确认时间 (ms)
+    std::string gyro_device;               // 手动指定 input 设备 (空=自动扫描)
+    std::string gyro_misc_device = "/dev/gyrosensor";           // misc 控制设备
+    std::string gyro_calib_sysfs = "/sys/class/sensor_class/gyro_calibration";  // 校准节点
+
+    // ================================================================
     // 系统
     // ================================================================
     int npu_core_mask = 0;      // 0=auto, 1=core0, 2=core1, 3=core2

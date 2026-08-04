@@ -162,6 +162,14 @@ void AppConfig::setValue(const std::string& key, const std::string& value) {
     else if (key == "enable_rtsp")          enable_rtsp = parseBool(value, false);
     // ---- 行为 ----
     else if (key == "behavior_approach_speed_thresh") behavior_approach_speed_thresh = std::atof(value.c_str());
+    // ---- 六轴传感器 ----
+    else if (key == "gyro_enabled")            gyro_enabled = parseBool(value, false);
+    else if (key == "gyro_shake_threshold")    gyro_shake_threshold = std::atof(value.c_str());
+    else if (key == "gyro_shake_confirm_ms")   gyro_shake_confirm_ms = std::atoi(value.c_str());
+    else if (key == "gyro_shake_quiet_ms")     gyro_shake_quiet_ms = std::atoi(value.c_str());
+    else if (key == "gyro_device")             gyro_device = value;
+    else if (key == "gyro_misc_device")        gyro_misc_device = value;
+    else if (key == "gyro_calib_sysfs")        gyro_calib_sysfs = value;
     // ---- 系统 ----
     else if (key == "npu_core_mask")        npu_core_mask = std::atoi(value.c_str());
     else if (key == "headless")             headless = parseBool(value, true);
@@ -277,6 +285,9 @@ void AppConfig::print() const {
              output_dir.c_str(), output_width, output_height, output_fps);
     LOG_INFO("Stream: RTMP=%s (%s) | bitrate=%d",
              enable_rtmp ? "ON" : "OFF", rtmp_url.c_str(), stream_bitrate);
+    LOG_INFO("Gyro: enabled=%s, threshold=%.1f°/s, confirm=%dms, quiet=%dms",
+             gyro_enabled ? "true" : "false", gyro_shake_threshold,
+             gyro_shake_confirm_ms, gyro_shake_quiet_ms);
     LOG_INFO("System: NPU=core%d, headless=%s, buffer=%d",
              npu_core_mask, headless ? "true" : "false", frame_buffer_size);
     LOG_INFO("============================================");
