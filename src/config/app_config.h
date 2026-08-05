@@ -29,6 +29,12 @@ enum class CaptureMode {
     USB_CAMERA   // USB 摄像头 V4L2 raw 帧
 };
 
+/// 编码队列满时的丢帧策略
+enum class FrameDropPolicy {
+    DROP_OLDEST,   // 丢弃队列中最旧的帧（保留最新画面）
+    DROP_NEWEST,   // 丢弃当前新帧（保留已入队旧帧）
+};
+
 class AppConfig {
 public:
     // ================================================================
@@ -67,8 +73,9 @@ public:
 
     // 若 config_path 为空，按以下顺序查找:
     //   1. 环境变量 LPD_CONFIG
-    //   2. ./default.config
-    //   3. 返回 false
+    //   2. ./config/default.config
+    //   3. ./default.config
+    //   4. 返回 false
     bool loadFromDefault();
 
     // 打印当前所有配置 (DEBUG 用)
@@ -101,12 +108,19 @@ public:
     int alert_hold_time_ms = 2000;  // ALERT→WATCH: 无人靠近持续此时间后退出 (ms)
 
     // ================================================================
+    // 跟踪器参数 (跳帧越大，max_age/min_hits 应越小)
+    // ================================================================
+    int tracker_max_age = 5;          // 最大丢失帧数后删除 track (跳帧时按推理帧算)
+    int tracker_min_hits = 2;         // 最小连续命中数确认 track
+
+    // ================================================================
     // 录像
     // ================================================================
     std::string output_dir = "clips";
     int output_fps = 25;
     int output_width = 1280;
     int output_height = 1080;
+    FrameDropPolicy recorder_frame_drop = FrameDropPolicy::DROP_OLDEST;  // 编码队列满时丢帧策略
 
     // ================================================================
     // 推流
@@ -116,6 +130,12 @@ public:
     int stream_bitrate = 2000000;
     bool enable_rtmp = true;
     bool enable_rtsp = false;
+
+    // ================================================================
+    // TCP 文件传输服务
+    // ================================================================
+    bool enable_file_sender = false;        // 是否启用 TCP 文件传输
+    int file_sender_port = 19100;           // 监听端口
 
     // ================================================================
     // 行为分析

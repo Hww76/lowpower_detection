@@ -149,17 +149,29 @@ void AppConfig::setValue(const std::string& key, const std::string& value) {
     else if (key == "alert_frame_skip")     alert_frame_skip = std::atoi(value.c_str());
     else if (key == "proximity_area_ratio") proximity_area_ratio = std::atof(value.c_str());
     else if (key == "alert_hold_time_ms")   alert_hold_time_ms = std::atoi(value.c_str());
+    // ---- 跟踪器 ----
+    else if (key == "tracker_max_age")       tracker_max_age = std::atoi(value.c_str());
+    else if (key == "tracker_min_hits")      tracker_min_hits = std::atoi(value.c_str());
     // ---- 录像 ----
     else if (key == "output_dir")           output_dir = value;
     else if (key == "output_fps")           output_fps = std::atoi(value.c_str());
     else if (key == "output_width")         output_width = std::atoi(value.c_str());
     else if (key == "output_height")        output_height = std::atoi(value.c_str());
+    else if (key == "recorder_frame_drop") {
+        std::string lower = value;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        if (lower == "drop_newest") recorder_frame_drop = FrameDropPolicy::DROP_NEWEST;
+        else                        recorder_frame_drop = FrameDropPolicy::DROP_OLDEST;
+    }
     // ---- 推流 ----
     else if (key == "rtmp_url")             rtmp_url = value;
     else if (key == "rtsp_url")             rtsp_url = value;
     else if (key == "stream_bitrate")       stream_bitrate = std::atoi(value.c_str());
     else if (key == "enable_rtmp")          enable_rtmp = parseBool(value, true);
     else if (key == "enable_rtsp")          enable_rtsp = parseBool(value, false);
+    // ---- 文件传输服务 ----
+    else if (key == "enable_file_sender")   enable_file_sender = parseBool(value, false);
+    else if (key == "file_sender_port")     file_sender_port = std::atoi(value.c_str());
     // ---- 行为 ----
     else if (key == "behavior_approach_speed_thresh") behavior_approach_speed_thresh = std::atof(value.c_str());
     // ---- 六轴传感器 ----
@@ -213,9 +225,10 @@ bool AppConfig::loadFromDefault() {
         LOG_INFO("使用环境变量 LPD_CONFIG: %s", env_path);
         return loadFromFile(env_path);
     }
+    if (loadFromFile("config/default.config")) return true;
     if (loadFromFile("default.config")) return true;
 
-    LOG_ERROR("未找到配置文件。请设置 LPD_CONFIG 或放置 default.config");
+    LOG_ERROR("未找到配置文件。请设置 LPD_CONFIG 或放置 config/default.config");
     return false;
 }
 
@@ -285,6 +298,8 @@ void AppConfig::print() const {
              output_dir.c_str(), output_width, output_height, output_fps);
     LOG_INFO("Stream: RTMP=%s (%s) | bitrate=%d",
              enable_rtmp ? "ON" : "OFF", rtmp_url.c_str(), stream_bitrate);
+    LOG_INFO("FileSender: %s (port=%d)",
+             enable_file_sender ? "ON" : "OFF", file_sender_port);
     LOG_INFO("Gyro: enabled=%s, threshold=%.1f°/s, confirm=%dms, quiet=%dms",
              gyro_enabled ? "true" : "false", gyro_shake_threshold,
              gyro_shake_confirm_ms, gyro_shake_quiet_ms);

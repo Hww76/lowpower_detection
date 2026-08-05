@@ -13,7 +13,7 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
-set(CMAKE_CXX_FLAGS_DEBUG   "-O0 -g -DDEBUG")
+set(CMAKE_CXX_FLAGS_DEBUG   "-O0 -g")
 
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 
@@ -145,7 +145,7 @@ endif()
 
 # ================= 安装 =================
 install(TARGETS low_power_detection DESTINATION bin)
-install(FILES default.config DESTINATION etc/low_power_detection)
+install(FILES config/default.config DESTINATION etc/low_power_detection)
 install(DIRECTORY models/ DESTINATION share/low_power_detection/models
         FILES_MATCHING PATTERN "*.rknn")
 

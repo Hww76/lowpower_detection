@@ -18,6 +18,7 @@
 #include "inference/inference_engine.h"
 #include "recording/recorder.h"
 #include "streaming/stream_pusher.h"
+#include "streaming/file_sender.h"
 #include "sensors/gyro_reader.h"
 
 #include <memory>
@@ -82,6 +83,7 @@ private:
     std::unique_ptr<GyroReader> gyro_reader_;
     std::unique_ptr<Recorder> recorder_;
     std::unique_ptr<StreamPusher> stream_pusher_;
+    std::unique_ptr<FileSender> file_sender_;
 
     // 全局状态
     PipelineState state_ = PipelineState::WATCH;
@@ -92,9 +94,6 @@ private:
     // 每路最新帧 (640×640 带框 BGR)
     std::array<cv::Mat, 4> latest_frames_;
     std::array<bool, 4> frame_ready_ = {false, false, false, false};
-
-    // 跳帧计数器 (WATCH 模式)
-    int watch_frame_count_ = 0;
 
     // 测试诊断统计
     int infer_result_count_ = 0;

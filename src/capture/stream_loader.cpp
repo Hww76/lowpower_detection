@@ -13,9 +13,11 @@
  */
 
 #include "capture/stream_loader.h"
+#include "config/app_config.h"
 #include "utils/mpp_decoder.h"
 #include "utils/rga_helper.h"
 #include "utils/logger.h"
+#include "utils/performance.h"
 
 #include <chrono>
 #include <thread>
@@ -80,6 +82,10 @@ void decoderCallback(void* userdata,
                      int width_stride, int height_stride,
                      int width, int height,
                      int format, int fd, void* data, int id) {
+    ScopedTimer timer([](double ms) {
+        StatsCollector::instance().recordCaptureLatency(0, ms);
+    });
+
     auto* buf = static_cast<FrameBuffer<ChannelFrame>*>(userdata);
     if (!buf || !data) return;
 
@@ -136,7 +142,22 @@ void decoderCallback(void* userdata,
     cf.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 
-    buf->push(std::move(cf), 500);
+    if (!buf->push(cf, 500)) {
+        auto policy = AppConfig::getInstance().recorder_frame_drop;
+        if (policy == FrameDropPolicy::DROP_OLDEST) {
+            ChannelFrame old;
+            if (buf->tryPop(old)) {
+                StatsCollector::instance().recordDroppedFrame();
+            }
+            if (!buf->push(cf, 500)) {
+                StatsCollector::instance().recordDroppedFrame();
+                LOG_WARN("[StreamLoader] ch%d push 超时 (已尝试 drop_oldest)", id);
+            }
+        } else {
+            StatsCollector::instance().recordDroppedFrame();
+            LOG_WARN("[StreamLoader] ch%d push 超时", id);
+        }
+    }
 }
 } // anonymous namespace
 

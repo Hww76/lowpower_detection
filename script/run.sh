@@ -14,16 +14,17 @@ set -euo pipefail
 #   APP_PATH=/path/to/low_power_detection ./run.sh --mp4 --gyro
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_PATH="${APP_PATH:-${SCRIPT_DIR}/build-rk3588/low_power_detection}"
-SWEEP_APP_PATH="${SWEEP_APP_PATH:-${SCRIPT_DIR}/build-rk3588/test/test_param_sweep}"
-CONFIG_PATH="${SCRIPT_DIR}/default.config"
+PROJECT_DIR="$(dirname "${SCRIPT_DIR}")"
+APP_PATH="${APP_PATH:-${PROJECT_DIR}/build-rk3588/low_power_detection}"
+SWEEP_APP_PATH="${SWEEP_APP_PATH:-${PROJECT_DIR}/build-rk3588/test/test_param_sweep}"
+CONFIG_PATH="${PROJECT_DIR}/config/default.config"
 MODE="default"
-SWEEP_MP4="${SCRIPT_DIR}/video/test1.mp4"
+SWEEP_MP4="${PROJECT_DIR}/video/test1.mp4"
 SWEEP_MAX_COMBOS=""
 MIPI_NODE="${MIPI_NODE:-/dev/video44}"
 USB_NODE="${USB_NODE:-/dev/video81}"
 GYRO_ENABLED=true
-GENERATED_CONFIG="${SCRIPT_DIR}/.runtime_generated.config"
+GENERATED_CONFIG="${PROJECT_DIR}/.runtime_generated.config"
 
 usage() {
     cat <<EOF
@@ -38,8 +39,8 @@ Usage:
   $0 --help
 
 Options:
-  --mp4                 Use ${SCRIPT_DIR}/mp4.config for 4 local MP4 files.
-  --mp4-one             Use ${SCRIPT_DIR}/mp4_one.config for one local MP4 file.
+  --mp4                 Use ${PROJECT_DIR}/mp4.config for 4 local MP4 files.
+  --mp4-one             Use ${PROJECT_DIR}/mp4_one.config for one local MP4 file.
   --mipi [node]         Generate config for one MIPI camera. Default: ${MIPI_NODE}.
   --usb [node]          Generate config for one USB camera. Default: ${USB_NODE}.
   --mixed [mipi] [usb]  Generate config for MP4 + MIPI + USB.
@@ -68,7 +69,9 @@ img_size = 640
 conf_threshold = 0.4
 nms_threshold = 0.45
 watch_frame_skip = 10
-alert_frame_skip = 1
+alert_frame_skip = 5
+tracker_min_hits = 3
+tracker_max_age = 30
 proximity_area_ratio = 0.12
 alert_hold_time_ms = 2000
 output_dir = clips
@@ -77,6 +80,10 @@ output_width = 1280
 output_height = 1080
 enable_rtmp = false
 enable_rtsp = false
+enable_file_sender = true
+file_sender_port = 19100
+# 默认 drop_oldest（丢弃最旧帧，录像时间连续）
+recorder_frame_drop = drop_oldest
 stream_bitrate = 2000000
 behavior_approach_speed_thresh = 0.002
 gyro_enabled = ${GYRO_ENABLED}
@@ -163,12 +170,12 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --mp4)
             MODE="mp4"
-            CONFIG_PATH="${SCRIPT_DIR}/mp4.config"
+            CONFIG_PATH="${PROJECT_DIR}/mp4.config"
             shift
             ;;
         --mp4-one)
             MODE="mp4-one"
-            CONFIG_PATH="${SCRIPT_DIR}/mp4_one.config"
+            CONFIG_PATH="${PROJECT_DIR}/mp4_one.config"
             shift
             ;;
         --mipi)
@@ -252,13 +259,13 @@ if [[ "${MODE}" == "sweep" ]]; then
         exit 1
     fi
 
-    if [[ ! -f "${SCRIPT_DIR}/models/person_detect.rknn" ]]; then
-        echo "Warning: model file not found: ${SCRIPT_DIR}/models/person_detect.rknn" >&2
+    if [[ ! -f "${PROJECT_DIR}/models/person_detect.rknn" ]]; then
+        echo "Warning: model file not found: ${PROJECT_DIR}/models/person_detect.rknn" >&2
     fi
 
-    export LD_LIBRARY_PATH="${SCRIPT_DIR}/thirdparty/rknn/lib:${SCRIPT_DIR}/thirdparty/mpp/lib:${SCRIPT_DIR}/thirdparty/rga/lib:${SCRIPT_DIR}/thirdparty/ffmpeg-lite/lib:${SCRIPT_DIR}/thirdparty/opencv4-1/lib:${LD_LIBRARY_PATH:-}"
+    export LD_LIBRARY_PATH="${PROJECT_DIR}/thirdparty/rknn/lib:${PROJECT_DIR}/thirdparty/mpp/lib:${PROJECT_DIR}/thirdparty/rga/lib:${PROJECT_DIR}/thirdparty/ffmpeg-lite/lib:${PROJECT_DIR}/thirdparty/opencv4-1/lib:${LD_LIBRARY_PATH:-}"
 
-    cd "${SCRIPT_DIR}"
+    cd "${PROJECT_DIR}"
     echo "Running mode: sweep"
     if [[ -n "${SWEEP_MAX_COMBOS}" ]]; then
         echo "Running: ${SWEEP_APP_PATH} ${SWEEP_MP4} ${SWEEP_MAX_COMBOS}"
@@ -285,8 +292,8 @@ if [[ ! -f "${CONFIG_PATH}" ]]; then
 fi
 
 if [[ "${MODE}" == "mp4" || "${MODE}" == "mp4-one" || "${MODE}" == "mixed" ]]; then
-    if [[ ! -d "${SCRIPT_DIR}/video" ]]; then
-        echo "Video directory not found: ${SCRIPT_DIR}/video" >&2
+    if [[ ! -d "${PROJECT_DIR}/video" ]]; then
+        echo "Video directory not found: ${PROJECT_DIR}/video" >&2
         exit 1
     fi
 
@@ -296,21 +303,21 @@ if [[ "${MODE}" == "mp4" || "${MODE}" == "mp4-one" || "${MODE}" == "mixed" ]]; t
     fi
 
     for video in "${videos[@]}"; do
-        if [[ ! -f "${SCRIPT_DIR}/video/${video}" ]]; then
-            echo "Video file not found: ${SCRIPT_DIR}/video/${video}" >&2
+        if [[ ! -f "${PROJECT_DIR}/video/${video}" ]]; then
+            echo "Video file not found: ${PROJECT_DIR}/video/${video}" >&2
             exit 1
         fi
     done
 fi
 
-if [[ ! -f "${SCRIPT_DIR}/models/person_detect.rknn" ]]; then
-    echo "Warning: model file not found: ${SCRIPT_DIR}/models/person_detect.rknn" >&2
+if [[ ! -f "${PROJECT_DIR}/models/person_detect.rknn" ]]; then
+    echo "Warning: model file not found: ${PROJECT_DIR}/models/person_detect.rknn" >&2
     echo "If your config uses another model_path, ignore this warning." >&2
 fi
 
-export LD_LIBRARY_PATH="${SCRIPT_DIR}/thirdparty/rknn/lib:${SCRIPT_DIR}/thirdparty/mpp/lib:${SCRIPT_DIR}/thirdparty/rga/lib:${SCRIPT_DIR}/thirdparty/ffmpeg-lite/lib:${SCRIPT_DIR}/thirdparty/opencv4-1/lib:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="${PROJECT_DIR}/thirdparty/rknn/lib:${PROJECT_DIR}/thirdparty/mpp/lib:${PROJECT_DIR}/thirdparty/rga/lib:${PROJECT_DIR}/thirdparty/ffmpeg-lite/lib:${PROJECT_DIR}/thirdparty/opencv4-1/lib:${LD_LIBRARY_PATH:-}"
 
-cd "${SCRIPT_DIR}"
+cd "${PROJECT_DIR}"
 echo "Running mode: ${MODE}"
 echo "Gyro shake detection: ${GYRO_ENABLED}"
 echo "Running: ${APP_PATH} -c ${CONFIG_PATH}"

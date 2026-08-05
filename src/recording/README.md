@@ -67,3 +67,21 @@ std::string path = rec.stop();       // 刷新编码器 → 写 MP4 trailer → 
 clips/
  └── alert_20260726_143052.mp4   # H.264 编码, 1280×1080, 25fps
 ```
+
+## 与 Pipeline 联动
+
+Recorder 的完整生命周期由 Pipeline 状态机驱动:
+
+```
+Pipeline::enterAlert()
+  → Recorder::start()             # 创建新 MP4 文件
+
+Pipeline::onInferResult() [ALERT]
+  → composeGrid()                 # 4×640×640 → 1280×1080
+  → Recorder::write(composite)    # 逐帧写入
+
+Pipeline::exitAlert()
+  → path = Recorder::stop()       # 收尾 MP4 → 返回文件路径
+  → StreamPusher::pushTask(path)  # 推流
+  → FileSender::sendFile(path)    # TCP 发送 (可选)
+```

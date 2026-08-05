@@ -13,6 +13,7 @@ set -euo pipefail
 #   ./build_rk3588.sh --tests --clean
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "${SCRIPT_DIR}")"
 
 #改一下交叉编译工具路径
 TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-/home/xjs/study_project/RK3588_SDK/linux_r8_sdk/prebuilts/gcc/linux-x86/aarch64/gcc-arm-10.3-2021.07-x86_64-aarch64-none-linux-gnu/bin}"
@@ -22,8 +23,8 @@ CXX="${CXX:-${TOOLCHAIN_DIR}/aarch64-none-linux-gnu-g++}"
 # Optional: if your SDK has a target sysroot, set SYSROOT=/path/to/sysroot.
 # The copied headers/libs under thirdparty are still used for project dependencies.
 SYSROOT="${SYSROOT:-}"
-BUILD_DIR="${BUILD_DIR:-${SCRIPT_DIR}/build-rk3588}"
-THIRDPARTY_DIR="${THIRDPARTY_DIR:-${SCRIPT_DIR}/thirdparty}"
+BUILD_DIR="${BUILD_DIR:-${PROJECT_DIR}/build-rk3588}"
+THIRDPARTY_DIR="${THIRDPARTY_DIR:-${PROJECT_DIR}/thirdparty}"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
 
 BUILD_TESTS="${BUILD_TESTS:-OFF}"
@@ -94,7 +95,7 @@ if [[ ! -d "${THIRDPARTY_DIR}" ]]; then
 fi
 
 cmake_args=(
-    -S "${SCRIPT_DIR}"
+    -S "${PROJECT_DIR}"
     -B "${BUILD_DIR}"
     -DCMAKE_SYSTEM_NAME=Linux
     -DCMAKE_SYSTEM_PROCESSOR=aarch64

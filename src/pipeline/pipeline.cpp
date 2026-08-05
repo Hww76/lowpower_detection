@@ -9,6 +9,7 @@
 #include "pipeline/pipeline.h"
 #include "utils/rga_helper.h"
 #include "utils/logger.h"
+#include "utils/performance.h"
 
 #include <chrono>
 #include <sys/stat.h>
@@ -71,7 +72,7 @@ bool Pipeline::initialize(const AppConfig& config) {
     }
     LOG_INFO("  [OK] Recorder");
 
-    // 4. 推流模块
+    // 5. 推流模块
     stream_pusher_ = std::make_unique<StreamPusher>();
     if (!stream_pusher_->initialize(config)) {
         LOG_ERROR("StreamPusher 初始化失败");
@@ -79,30 +80,56 @@ bool Pipeline::initialize(const AppConfig& config) {
     }
     LOG_INFO("  [OK] StreamPusher");
 
+    // 6. TCP 文件传输服务
+    if (config.enable_file_sender) {
+        file_sender_ = std::make_unique<FileSender>();
+        if (!file_sender_->initialize(config)) {
+            LOG_ERROR("FileSender 初始化失败");
+            return false;
+        }
+        LOG_INFO("  [OK] FileSender (port=%d)", config.file_sender_port);
+    }
+
     LOG_INFO("Pipeline 初始化完成");
     return true;
 }
 
 void Pipeline::start() {
     running_ = true;
+    StatsCollector::instance().enterWatch();  // 初始状态为 WATCH
     stream_pusher_->start();
     capture_->startAll();
     inference_->start(capture_.get());
     if (gyro_reader_) gyro_reader_->start();
+    if (file_sender_)  file_sender_->start();
     LOG_INFO("Pipeline 所有子模块已启动");
 }
 
 void Pipeline::stop() {
     running_ = false;
     LOG_INFO("Pipeline 停止中...");
-    if (inference_)     inference_->stop();
-    if (gyro_reader_)   gyro_reader_->stop();
+
+    // 1. 如果还在 ALERT, 先退出 (内部调用 file_sender_->sendFile 发送最后的录像)
     if (state_ == PipelineState::ALERT && recorder_ && recorder_->isRecording()) {
         exitAlert();
     }
+
+    // 2. 停采集 (shutdown FrameBuffer → 唤醒阻塞在 waitAndPop 的推理线程)
     if (capture_)       capture_->stopAll();
+
+    // 3. 停推理 (线程已被 FrameBuffer shutdown 唤醒, 可正常 join)
+    if (inference_)     inference_->stop();
+
+    // 4. 停陀螺仪
+    if (gyro_reader_)   gyro_reader_->stop();
+
+    // 5. 停录像和推流
     if (recorder_)      recorder_->stopAll();
     if (stream_pusher_) stream_pusher_->stop();
+
+    // 6. 最后停 FileSender (发 Bye 通知客户端优雅退出)
+    if (file_sender_)   file_sender_->stop();
+
     LOG_INFO("Pipeline 已停止");
 }
 
@@ -147,12 +174,7 @@ void Pipeline::onInferResult(const InferResult& result) {
     }
 
     if (state_ == PipelineState::WATCH) {
-        // WATCH 跳帧
-        watch_frame_count_++;
-        if (watch_frame_count_ % config_.watch_frame_skip != 0)
-            return;
-
-        // 综合判断: 有人靠近 或 陀螺仪检测到晃动 → 触发 ALERT
+        // WATCH: 推理引擎已做跳帧，这里每个回调都是有效推理结果
         bool should_alert = result.alert_triggered;
         if (!should_alert && gyro_reader_ && gyro_reader_->isEnabled()) {
             should_alert = gyro_reader_->isShaking();
@@ -162,7 +184,7 @@ void Pipeline::onInferResult(const InferResult& result) {
             enterAlert();
         }
     } else {
-        // ALERT 模式
+        // ALERT: 每帧都合成+录制 (推理引擎保证每帧都回调)
         auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
 
@@ -196,6 +218,10 @@ void Pipeline::enterAlert() {
     state_ = PipelineState::ALERT;
     alert_count_++;
 
+    // 通知推理引擎切换到 ALERT 跳帧策略
+    if (inference_) inference_->setAlertMode(true);
+    StatsCollector::instance().enterAlert();
+
     auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     last_close_time_ms_ = now_ms;
@@ -211,6 +237,10 @@ void Pipeline::enterAlert() {
 void Pipeline::exitAlert() {
     state_ = PipelineState::WATCH;
     last_close_time_ms_ = 0;
+
+    // 通知推理引擎切换回 WATCH 跳帧策略
+    if (inference_) inference_->setAlertMode(false);
+    StatsCollector::instance().enterWatch();
 
     std::string saved_path = recorder_->stop();
 
@@ -235,6 +265,12 @@ void Pipeline::exitAlert() {
             LOG_WARN("推流任务提交失败");
         else
             LOG_INFO("推流任务已提交: %s", saved_path.c_str());
+    }
+
+    // TCP 文件发送 (新增)
+    if (!saved_path.empty() && file_sender_ && file_sender_->isRunning()) {
+        file_sender_->sendFile(saved_path);
+        LOG_INFO("文件发送任务已提交: %s", saved_path.c_str());
     }
 }
 

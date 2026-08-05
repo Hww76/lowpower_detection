@@ -52,7 +52,7 @@
 > **所有源码位于 `src/` 目录下**，按功能分目录管理。
 > `CMakeLists.txt`、`default.config` 位于项目根目录。
 
-```
+~~```
 low_power_detection/
 │
 ├── CMakeLists.txt                   # 构建配置
@@ -106,6 +106,81 @@ low_power_detection/
     ├── rga/                         # Rockchip RGA
     ├── ffmpeg-lite/                 # FFmpeg 精简版
     └── opencv4-1/                   # OpenCV
+```~~
+
+=======
+2026-08-05 更新:
+
+```
+low_power_detection/
+│
+├── CMakeLists.txt                     # 构建配置
+├── build.sh / build_rk3588.sh         # 构建脚本
+├── run.sh / run_mp4.sh                # 运行脚本
+│
+├── config/                            # ===== 配置文件目录 =====
+│   ├── default.config                 # 默认配置 (支持 camera/file/mipi/usb 四模式)
+│   ├── mp4.config                     # MP4 文件输入示例配置
+│   └── mp4_one.config                 # 单路 MP4 测试配置
+│
+├── src/                               # ===== 所有源码 =====
+│   ├── main.cpp                       # 程序入口
+│   ├── config/
+│   │   ├── app_config.h               # ★ CaptureMode: CAMERA/FILE_MP4/MIPI_CAMERA/USB_CAMERA
+│   │   └── app_config.cpp             # .config 解析 (含 tracker/gyro/file_sender/V4L2 字段)
+│   │
+│   ├── capture/                       # 采集模块 — 四种采集方式
+│   │   ├── stream_loader.h/.cpp       # CAMERA 模式: FFmpeg + MPP 硬解码 (RTSP)
+│   │   ├── file_reader.h/.cpp         # FILE 模式: OpenCV VideoCapture 读 MP4
+│   │   ├── local_camera_reader.h/.cpp # MIPI/USB 模式: V4L2 本地摄像头采集
+│   │   ├── v4l2_capture.h/.cpp        # V4L2 MMAP 底层封装 (ioctl/select/出队)
+│   │   ├── bgr_frame.h/.cpp           # BGR 帧分配器 (DMA 或 malloc)
+│   │   ├── rga_convert.h/.cpp         # RGA 格式转换 (YUYV/NV12→BGR + 旋转/镜像)
+│   │   └── capture_manager.h/.cpp     # 管理器: 按 mode 自动选择实现类
+│   │
+│   ├── inference/
+│   │   ├── rknn_detector.h/.cpp       # RKNN NPU 模型封装 (每 NPU 核心一个实例)
+│   │   ├── tracker.h/.cpp             # IoU 目标跟踪
+│   │   └── inference_engine.h/.cpp    # 多 NPU 并行推理引擎 (ThreadPool 调度)
+│   │
+│   ├── analysis/
+│   │   ├── proximity.h/.cpp           # 靠近度判断 (bbox 面积占比 + 线性回归)
+│   │   └── behavior.h/.cpp            # 行为分析 (6 种行为分类)
+│   │
+│   ├── recording/
+│   │   └── recorder.h/.cpp            # MP4 录像 (MPP H.264 编码 + FFmpeg mux, 异步编码线程)
+│   │
+│   ├── streaming/
+│   │   ├── stream_pusher.h/.cpp       # RTMP 推流 (MPP 编码 + FFmpeg mux)
+│   │   └── file_sender.h/.cpp         # TCP 文件传输 (ALERT 录像发送给客户端)
+│   │
+│   ├── sensors/
+│   │   └── gyro_reader.h/.cpp         # 六轴陀螺仪晃动检测 (input 子系统)
+│   │
+│   ├── pipeline/
+│   │   └── pipeline.h/.cpp            # ★ 全局 WATCH/ALERT 状态机 + RGA 2×2 合成
+│   │
+│   └── utils/
+│       ├── types.h                    # 公共数据结构 (含 EncodeTask/StreamTask)
+│       ├── frame_buffer.h             # 线程安全有界阻塞队列
+│       ├── memory_pool.hpp            # 预分配内存池
+│       ├── thread_pool.hpp            # 通用线程池
+│       ├── logger.h                   # 带时间戳日志宏
+│       ├── performance.h              # StatsCollector 全局性能统计 (采集/推理/录制延迟)
+│       ├── mpp_decoder.h/.cpp         # MPP 硬件解码器封装
+│       ├── mpp_encoder.h/.cpp         # MPP 硬件编码器封装
+│       ├── rga_helper.h/.cpp          # RGA 硬件加速 (imresize/imcvtcolor, CPU fallback)
+│       └── dma_alloc.h/.cpp           # DMA32 堆内存分配器
+│
+├── models/                            # ★ 模型目录
+│   └── person_detect.rknn             # RKNN 模型文件
+│
+└── thirdparty/                        # 三方库 (符号链接指向)
+    ├── rknn/                          # RKNN API
+    ├── mpp/                           # Rockchip MPP
+    ├── rga/                           # Rockchip RGA
+    ├── ffmpeg-lite/                   # FFmpeg 精简版
+    └── opencv4-1/                     # OpenCV
 ```
 
 ### 2.1 采集双模式设计 ★
@@ -186,7 +261,7 @@ Thread: Streaming  (1个推流线程，阻塞等待)
 
 ### 4.1 Config 模块 — `config/app_config.h`
 
-```cpp
+~~```cpp
 // 全局单例 — C++11 线程安全静态局部变量
 class AppConfig {
 public:
@@ -242,6 +317,95 @@ public:
 private:
     AppConfig() = default;
     void parseLine(const std::string& key, const std::string& value);
+};
+```~~
+
+=======
+2026-08-05 更新:
+
+```cpp
+// 全局单例 — C++11 线程安全静态局部变量 (namespace lpd)
+class AppConfig {
+public:
+    static AppConfig& getInstance();
+    bool load(const std::string& config_path);
+    bool loadFromDefault();  // 自动搜索 config 路径
+
+    // ---- 摄像头配置 ----
+    enum class CaptureMode { CAMERA, FILE_MP4, MIPI_CAMERA, USB_CAMERA };
+    enum class FrameDropPolicy { DROP_OLDEST, DROP_NEWEST };
+
+    struct CameraConfig {
+        std::string name;                         // 标识名 (camera0, camera1, ...)
+        CaptureMode mode = CaptureMode::CAMERA;
+        std::string url;                          // CAMERA: RTSP | FILE: MP4路径 | V4L2: /dev/videoX
+        int width = 0;                            // 0 = auto detect
+        int height = 0;
+        int fps = 25;
+        std::string codec = "h264";               // CAMERA 模式用: h264 / h265
+
+        // V4L2 MIPI/USB 摄像头配置
+        std::string pixel_format = "nv12";        // nv12 / yuyv / bgr24
+        int buffer_count = 4;                     // V4L2 MMAP 缓冲区数量
+        bool set_format = true;                   // 是否主动 VIDIOC_S_FMT
+        bool mirror = false;                      // 是否镜像
+        int rotation = 0;                         // 0 / 90 / 180 / 270
+        bool mipi_fallback = false;               // MIPI 节点失败后尝试候选节点
+        std::vector<std::string> fallback_nodes;  // MIPI 候选 /dev/videoX 列表
+    };
+    std::vector<CameraConfig> cameras;
+    int cameraCount() const;
+
+    // ---- 模型配置 ----
+    std::string model_path = "models/person_detect.rknn";
+    int img_size = 640;
+    float conf_threshold = 0.4f;
+    float nms_threshold = 0.45f;
+
+    // ---- 双模式策略 ----
+    int watch_frame_skip = 10;
+    int alert_frame_skip = 1;
+    float proximity_area_ratio = 0.12f;
+    int alert_hold_time_ms = 2000;
+
+    // ---- 跟踪器参数 ----
+    int tracker_max_age = 5;
+    int tracker_min_hits = 2;
+
+    // ---- 录像配置 ----
+    std::string output_dir = "clips";
+    int output_fps = 25;
+    int output_width = 1280;
+    int output_height = 1080;                       // 2×2 合成 1280×1080
+    FrameDropPolicy recorder_frame_drop = FrameDropPolicy::DROP_OLDEST;
+
+    // ---- 推流配置 ----
+    std::string rtmp_url = "rtmp://127.0.0.1/live/stream";
+    std::string rtsp_url = "";
+    int stream_bitrate = 2000000;
+    bool enable_rtmp = true;
+    bool enable_rtsp = false;
+
+    // ---- TCP 文件传输服务 ----
+    bool enable_file_sender = false;
+    int file_sender_port = 19100;
+
+    // ---- 行为分析 ----
+    float behavior_approach_speed_thresh = 0.002f;
+
+    // ---- 六轴传感器 (陀螺仪晃动检测) ----
+    bool gyro_enabled = false;
+    float gyro_shake_threshold = 15.0f;
+    int gyro_shake_confirm_ms = 200;
+    int gyro_shake_quiet_ms = 2000;
+    std::string gyro_device;
+    std::string gyro_misc_device = "/dev/gyrosensor";
+    std::string gyro_calib_sysfs = "/sys/class/sensor_class/gyro_calibration";
+
+    // ---- 系统 ----
+    int npu_core_mask = 0;
+    bool headless = true;
+    int frame_buffer_size = 4;                      // 每路缓冲帧数
 };
 ```
 
@@ -347,7 +511,7 @@ FileReader 核心流程 (FILE 模式) ★:
 
 ### 4.5 Inference 模块 — `inference/inference_engine.h`
 
-```cpp
+~~```cpp
 class InferenceEngine {
 public:
     bool initialize(const AppConfig& config);
@@ -370,11 +534,62 @@ private:
     std::unique_ptr<BehaviorAnalyzer> behavior_;   // 4路各一个
     ThreadPool infer_pool_;  // 可选: 多模型并行推理
 };
+```~~
+
+=======
+2026-08-05 更新:
+
+```cpp
+class InferenceEngine {
+public:
+    using AlertCallback = std::function<void(int channel, bool enter_alert)>;
+    using RecordFrameCallback = std::function<void(int channel, const cv::Mat& frame)>;
+    using ResultCallback = std::function<void(const InferResult& result)>;
+
+    bool initialize(const AppConfig& config);
+    void start(CaptureManager* capture);
+    void stop();
+
+    void setAlertCallback(AlertCallback cb);
+    void setRecordFrameCallback(RecordFrameCallback cb);
+    void setResultCallback(ResultCallback cb);      // ★ 结果通过回调通知 Pipeline
+
+    void setAlertMode(bool alert);                   // Pipeline 状态切换
+
+private:
+    void inferLoop();                                // Phase 1: 并行 NPU 检测 → Phase 2: 串行后处理
+    InferResult processResult(const ChannelFrame& cframe, const DetectResult& det);
+    cv::Mat drawBoxesOnly(const cv::Mat& frame, const DetectResult& det); // 跳帧画框
+
+    // ★ 多 NPU 检测器池 (最多 3 个核心)
+    static constexpr int MAX_NPU_CORES = 3;
+    std::unique_ptr<RknnDetector> detectors_[MAX_NPU_CORES];
+    std::mutex detector_mutexes_[MAX_NPU_CORES];     // 轮询互斥锁
+    std::atomic<int> rr_counter_{0};                 // round-robin 计数器
+
+    // ★ 每路独立的跟踪器 + 分析器上下文
+    struct ChannelInferContext {
+        std::unique_ptr<Tracker> tracker;
+        std::unique_ptr<ProximityMonitor> proximity;
+        std::unique_ptr<BehaviorAnalyzer> behavior;
+        DetectResult last_detect_result;             // 缓存检测结果 (跳帧画框复用)
+        InferResult last_full_result;                // 缓存完整推理结果 (复用 alert 状态)
+    };
+    std::vector<ChannelInferContext> channel_ctxs_;
+
+    std::unique_ptr<dpool::ThreadPool> infer_pool_;  // 多 NPU 并行调度
+    std::atomic<bool> alert_mode_{false};            // 当前 Pipeline 模式
+
+    // 回调 (无 getLatestResult, 通过 ResultCallback 推送)
+    AlertCallback alert_cb_;
+    RecordFrameCallback record_cb_;
+    ResultCallback result_cb_;
+};
 ```
 
 ### 4.6 Recording 模块 — `recording/recorder.h`
 
-```cpp
+~~```cpp
 class Recorder {
 public:
     bool start(int channel, int width, int height);  // 开始录制
@@ -392,11 +607,46 @@ private:
     std::map<int, RecordContext> contexts_;  // 每路独立录制
     mutable std::mutex mutex_;
 };
+```~~
+
+=======
+2026-08-05 更新:
+
+```cpp
+/// 编码任务: 帧数据 + 接收时间戳 (用于统计录制延迟)
+struct EncodeTask {
+    cv::Mat frame;
+    std::chrono::steady_clock::time_point receive_time;
+};
+
+class Recorder {
+public:
+    bool initialize(const AppConfig& config);
+    bool start();                                    // 开始录制 (无参数, 固定合成尺寸)
+    void write(const cv::Mat& composite_frame);      // 写入 1280×1080 合成帧
+    std::string stop();                              // 停止录制, 返回文件路径
+    bool isRecording() const;
+    void stopAll();
+
+private:
+    void encodeLoop();                               // 异步编码线程主循环
+
+    // MPP H.264 硬编码器 + FFmpeg MP4 mux (替代 OpenCV VideoWriter)
+    std::unique_ptr<MppEncoder> encoder_;
+    AVFormatContext* fmt_ctx_ = nullptr;
+
+    // ★ 异步编码队列 + 独立编码线程 (解决 ALERT 下编码阻塞推理线程)
+    std::unique_ptr<FrameBuffer<EncodeTask>> encode_queue_;
+    std::thread encode_thread_;
+
+    FrameDropPolicy drop_policy_ = FrameDropPolicy::DROP_OLDEST;
+    std::string output_path_;
+};
 ```
 
 ### 4.7 Streaming 模块 — `streaming/stream_pusher.h`
 
-```cpp
+~~```cpp
 class StreamPusher {
 public:
     bool initialize(const AppConfig& config);
@@ -413,11 +663,40 @@ private:
     // FFmpeg avformat 输出
     AVFormatContext* fmt_ctx_ = nullptr;
 };
+```~~
+
+=======
+2026-08-05 更新:
+
+```cpp
+class StreamPusher {
+public:
+    bool initialize(const AppConfig& config);
+    void start();
+    void stop();
+    bool pushTask(const StreamTask& task, int timeout_ms = 5000);  // 提交任务, 支持超时
+    bool isRunning() const;
+
+private:
+    void pushLoop();                                 // 阻塞等待 → 读 MP4 → MPP 编码 → RTMP 推流
+    bool pushFile(const StreamTask& task);
+    bool initEncoder();
+    bool initOutput();
+    bool encodeAndWrite(const cv::Mat& frame, int64_t pts);
+
+    AppConfig config_;
+    std::unique_ptr<FrameBuffer<StreamTask>> task_queue_;  // ★ 使用 FrameBuffer<StreamTask>, 非裸队列
+    std::thread push_thread_;
+    std::unique_ptr<MppEncoder> encoder_;
+    AVFormatContext* fmt_ctx_ = nullptr;
+    AVStream* video_stream_ = nullptr;
+    int64_t frame_index_ = 0;
+};
 ```
 
 ### 4.8 Pipeline 模块 — `pipeline/pipeline.h`
 
-```cpp
+~~```cpp
 enum class PipelineState { WATCH, ALERT };
 
 struct ChannelState {
@@ -446,13 +725,61 @@ private:
     ChannelState channel_states_[4];  // 4路独立状态
     std::atomic<bool> running_;
 };
+```~~
+
+=======
+2026-08-05 更新:
+
+```cpp
+enum class PipelineState { WATCH, ALERT };
+
+class Pipeline {
+public:
+    bool initialize(const AppConfig& config);        // 内部创建所有子模块
+    void start();
+    void stop();
+    void run();
+    void printStats() const;
+
+    // 测试接口
+    int getAlertCount() const;
+    PipelineState getState() const;
+    const std::vector<std::string>& getAlertFiles() const;
+
+private:
+    void onInferResult(const InferResult& result);   // ★ 回调式, 非轮询
+    void enterAlert();                               // 全局进入 (非 per-channel)
+    void exitAlert();                                // 全局退出
+    bool shouldExitAlert();                          // 所有通道无 close 超 hold_time
+    cv::Mat composeGrid();                           // ★ RGA 4×640→540 tile → 1280×1080
+    static cv::Mat blackTile(int size);
+
+    AppConfig config_;
+
+    // ★ 拥有所有子模块
+    std::unique_ptr<CaptureManager> capture_;
+    std::unique_ptr<InferenceEngine> inference_;
+    std::unique_ptr<GyroReader> gyro_reader_;        // ★ 陀螺仪晃动检测
+    std::unique_ptr<Recorder> recorder_;
+    std::unique_ptr<StreamPusher> stream_pusher_;
+    std::unique_ptr<FileSender> file_sender_;        // ★ TCP 文件传输
+
+    // ★ 全局状态 (非 per-channel)
+    PipelineState state_ = PipelineState::WATCH;
+    int64_t last_close_time_ms_ = 0;
+    int alert_count_ = 0;
+
+    // 每路最新帧缓存 (640×640 带框 BGR), 用于 composeGrid()
+    std::array<cv::Mat, 4> latest_frames_;
+    std::array<bool, 4> frame_ready_;
+};
 ```
 
 ---
 
 ## 5. 配置文件格式 — `default.config`
 
-```ini
+~~```ini
 # ==================== 低功耗检测配置文件 ====================
 # 注释以 # 开头, 空行忽略, key=value 格式
 
@@ -512,6 +839,83 @@ behavior_approach_speed_thresh = 0.002
 
 # ---- 系统 ----
 npu_core_mask = 0
+```~~
+
+=======
+2026-08-05 更新:
+
+```ini
+# ==================== 低功耗检测配置文件 ====================
+# 注释以 # 开头, 空行忽略, key=value 格式
+# 配置文件位于 config/ 目录下 (default.config, mp4.config, mp4_one.config)
+
+# ---- 摄像头 (支持 camera0 ~ camera15) ----
+# 采集模式:
+#   camera  - RTSP/RTMP 编码流 (StreamLoader)
+#   file    - 本地 MP4 视频文件 (FileReader)
+#   mipi    - MIPI 摄像头 V4L2 raw 帧 (LocalCameraReader)
+#   usb     - USB 摄像头 V4L2 raw 帧 (LocalCameraReader)
+
+camera0_mode = camera
+camera0_url = rtsp://admin:password@192.168.1.100:554/Streaming/Channels/101
+camera0_width = 1920
+camera0_height = 1080
+camera0_fps = 25
+camera0_codec = h264
+
+# ---- V4L2 MIPI/USB 额外配置 ----
+# camera{N}_pixel_format = nv12    # nv12 / yuyv / bgr24
+# camera{N}_buffer_count = 4       # V4L2 MMAP 缓冲区数量
+# camera{N}_set_format = true      # 是否主动 VIDIOC_S_FMT
+# camera{N}_mirror = false         # 是否镜像
+# camera{N}_rotation = 0           # 0 / 90 / 180 / 270
+# camera{N}_mipi_fallback = false  # MIPI 节点失败后尝试候选节点
+# camera{N}_fallback_nodes = /dev/video44,/dev/video53
+
+# ---- 模型 ----
+model_path = models/person_detect.rknn
+img_size = 640
+conf_threshold = 0.4
+nms_threshold = 0.45
+
+# ---- 双模式策略 ----
+watch_frame_skip = 10
+alert_frame_skip = 5               # 默认 5 (非 1), ALERT 下可跳帧省算力
+proximity_area_ratio = 0.12
+alert_hold_time_ms = 2000
+
+# ---- 跟踪器参数 ----
+tracker_max_age = 5
+tracker_min_hits = 2
+
+# ---- 录像 ----
+output_dir = clips
+output_fps = 25
+output_width = 1280
+output_height = 1080               # 2×2 合成高度 (非 720)
+
+# ---- 推流 ----
+enable_rtmp = true
+rtmp_url = rtmp://192.168.1.200/live/stream
+stream_bitrate = 2000000
+
+# ---- TCP 文件传输 ----
+enable_file_sender = false
+file_sender_port = 19100
+
+# ---- 行为分析 ----
+behavior_approach_speed_thresh = 0.002
+
+# ---- 六轴传感器 (陀螺仪晃动检测) ----
+gyro_enabled = false
+gyro_shake_threshold = 15.0
+gyro_shake_confirm_ms = 200
+gyro_shake_quiet_ms = 2000
+
+# ---- 系统 ----
+npu_core_mask = 0
+headless = true
+frame_buffer_size = 4
 ```
 
 ---
@@ -569,13 +973,28 @@ npu_core_mask = 0
 
 ### Phase 7: 优化与联调 [进行中]
 
+~~- [x] 7.0 RK3588 板端编译通过 (2026-08-04)~~
+~~- [ ] 7.1 端到端集成测试: 4 路 FILE 模式 → 推理 → ALERT → 2×2 1280×1080 MP4~~
+~~- [ ] 7.2 性能基准测试 (PerformanceMonitor 各阶段耗时)~~
+~~- [ ] 7.3 异常处理完善 (网络断开重连, 解码错误恢复)~~
+~~- [ ] 7.4 USB 摄像头: `camera0_rotation = 270` 导致最终 MP4 画面左旋 90° (人朝上变朝左)~~
+~~- [ ] 7.5 ALERT 状态下 MPP 编码阻塞推理线程导致 FrameBuffer push 超时~~
+~~- [ ] 7.6 `frame_buffer_size = 4` 配置项未生效 — CaptureManager 用 `fps` 代替 `config.frame_buffer_size`~~
+
+=======
+2026-08-05 更新:
+
 - [x] 7.0 RK3588 板端编译通过 (2026-08-04)
-- [ ] 7.1 端到端集成测试: 4 路 FILE 模式 → 推理 → ALERT → 2×2 1280×1080 MP4
-- [ ] 7.2 性能基准测试 (PerformanceMonitor 各阶段耗时)
+- [x] 7.1 端到端集成测试: 4 路 FILE 模式 → 推理 → ALERT → 2×2 1280×1080 MP4 (已验证通过)
+- [x] 7.2 性能基准测试: StatsCollector 全局性能统计已实现 (采集/推理/录制延迟)
 - [ ] 7.3 异常处理完善 (网络断开重连, 解码错误恢复)
-- [ ] 7.4 USB 摄像头: `camera0_rotation = 270` 导致最终 MP4 画面左旋 90° (人朝上变朝左)
-- [ ] 7.5 ALERT 状态下 MPP 编码阻塞推理线程导致 FrameBuffer push 超时
-- [ ] 7.6 `frame_buffer_size = 4` 配置项未生效 — CaptureManager 用 `fps` 代替 `config.frame_buffer_size`
+- [x] 7.4 USB 摄像头旋转: 根因已定位 — `run.sh:112` 中 `camera0_rotation = 270` 应改为 `0`
+- [x] 7.5 ALERT push 超时: 已修复 — recorder 改为异步编码队列 + 独立编码线程
+- [x] 7.6 frame_buffer_size 无效: 已修复 — 现在正确使用 `config.frame_buffer_size`
+- [x] 7.7 跳帧实现: ALERT 下支持 frame_skip, 非推理帧调用 `drawBoxesOnly()` 复用检测框
+- [x] 7.8 StatsCollector: 实现 enterAlert/Watch 状态记录, 各阶段延迟统计, 日志持久化
+- [x] 7.9 hold_time 修复: 之前使用绝对时间戳可能有溢出/重置问题
+- [x] 7.10 tracker 立即重置: NPU 检测到零人时 tracker/proximity 立即 reset, 不受 max_age 影响
 
 ### 7.x 已知问题详细分析 (2026-08-04)
 
@@ -690,7 +1109,11 @@ int buf_size = (cam_cfg.fps > 0) ? cam_cfg.fps : 30;  // 用 fps 而非 config.f
 | 帧队列 | 有界阻塞队列 | 防止内存膨胀, 天然背压 |
 | 线程模型 | 采集多线程 + 推理单线程 + 推流单线程 | 简单可控, 后续可按需拆分 |
 | 配置 | .config 文件 + 单例 | 无需重新编译即可改配置 |
-| 录像格式 | MP4 (OpenCV VideoWriter) | 简单可靠, 无额外依赖 |
+~~| 录像格式 | MP4 (OpenCV VideoWriter) | 简单可靠, 无额外依赖 |~~
+
+=======
+2026-08-05 更新:
+| 录像格式 | MP4 (MPP H.264 硬编码 + FFmpeg mux) | 硬件编码低延迟, 异步编码队列不阻塞推理 |
 | 推流协议 | RTMP (FFmpeg mux + MPP 编码) | 兼容主流流媒体服务器 |
 
 ---

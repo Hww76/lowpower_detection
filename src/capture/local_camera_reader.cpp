@@ -1,6 +1,7 @@
 #include "capture/local_camera_reader.h"
 #include "capture/rga_convert.h"
 #include "utils/logger.h"
+#include "utils/performance.h"
 
 #include <algorithm>
 #include <chrono>
@@ -97,6 +98,10 @@ void LocalCameraReader::runLoop() {
     }
 
     while (!stop_flag_.load()) {
+        ScopedTimer timer([](double ms) {
+            StatsCollector::instance().recordCaptureLatency(0, ms);
+        });
+
         CapturedFrame captured;
         int ret = capture_.dequeue(&captured, 100);
         if (ret == 1) continue;
@@ -122,8 +127,21 @@ void LocalCameraReader::runLoop() {
                 : duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
             cf.frame_index = frame_index_++;
 
-            if (!output_buffer_->push(std::move(cf), 100)) {
-                LOG_WARN("[LocalCameraReader] ch%d push 超时", channel_id_);
+            if (!output_buffer_->push(cf, 100)) {
+                auto policy = AppConfig::getInstance().recorder_frame_drop;
+                if (policy == FrameDropPolicy::DROP_OLDEST) {
+                    ChannelFrame old;
+                    if (output_buffer_->tryPop(old)) {
+                        StatsCollector::instance().recordDroppedFrame();
+                    }
+                    if (!output_buffer_->push(cf, 100)) {
+                        StatsCollector::instance().recordDroppedFrame();
+                        LOG_WARN("[LocalCameraReader] ch%d push 超时 (已尝试 drop_oldest)", channel_id_);
+                    }
+                } else {
+                    StatsCollector::instance().recordDroppedFrame();
+                    LOG_WARN("[LocalCameraReader] ch%d push 超时", channel_id_);
+                }
             }
         } else {
             LOG_WARN("[LocalCameraReader] ch%d 帧转换失败 sequence=%u", channel_id_, captured.sequence);

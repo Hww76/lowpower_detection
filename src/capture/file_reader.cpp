@@ -4,7 +4,9 @@
  */
 
 #include "capture/file_reader.h"
+#include "config/app_config.h"
 #include "utils/logger.h"
+#include "utils/performance.h"
 #include <chrono>
 #include <thread>
 
@@ -62,6 +64,10 @@ void FileReader::runLoop() {
     auto last_frame_time = steady_clock::now();
 
     while (!stop_flag_.load()) {
+        ScopedTimer timer([](double ms) {
+            StatsCollector::instance().recordCaptureLatency(0, ms);
+        });
+
         cv::Mat frame;
         if (!cap_.read(frame)) {
             if (loop_) {
@@ -92,8 +98,21 @@ void FileReader::runLoop() {
             system_clock::now().time_since_epoch()).count();
         cf.frame_index  = frame_index_++;
 
-        if (!output_buffer_->push(std::move(cf), 500)) {
-            LOG_WARN("[FileReader] ch%d push 超时", channel_id_);
+        if (!output_buffer_->push(cf, 500)) {
+            auto policy = AppConfig::getInstance().recorder_frame_drop;
+            if (policy == FrameDropPolicy::DROP_OLDEST) {
+                ChannelFrame old;
+                if (output_buffer_->tryPop(old)) {
+                    StatsCollector::instance().recordDroppedFrame();
+                }
+                if (!output_buffer_->push(cf, 500)) {
+                    StatsCollector::instance().recordDroppedFrame();
+                    LOG_WARN("[FileReader] ch%d push 超时 (已尝试 drop_oldest)", channel_id_);
+                }
+            } else {
+                StatsCollector::instance().recordDroppedFrame();
+                LOG_WARN("[FileReader] ch%d push 超时", channel_id_);
+            }
         }
     }
 

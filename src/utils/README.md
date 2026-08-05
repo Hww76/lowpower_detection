@@ -6,12 +6,12 @@
 
 | 文件 | 说明 |
 |------|------|
-| [types.h](types.h) | 公共数据结构 (Track, ProximityState, ChannelFrame, InferResult 等) |
+| [types.h](types.h) | 公共数据结构 (Track, ProximityState, BehaviorResult, ChannelFrame, InferResult, StreamTask) |
 | [frame_buffer.h](frame_buffer.h) | 线程安全有界阻塞队列 (模板类, 用于模块间通信) |
 | [logger.h](logger.h) | 带时间戳/级别/线程ID 的日志宏 |
 | [performance.h](performance.h) | 性能计时器 — 从参考工程复用 |
-| [thread_pool.hpp](thread_pool.hpp) | 通用线程池 (dpool::ThreadPool) — 从参考工程复用 |
-| [memory_pool.hpp](memory_pool.hpp) | 预分配内存池 — 从参考工程复用 |
+| [thread_pool.hpp](thread_pool.hpp) | 通用线程池 (dpool::ThreadPool) — 从参考工程复用，用于多 NPU 并行调度 |
+| [memory_pool.hpp](memory_pool.hpp) | 预分配固定大小块内存池 — 从参考工程复用 |
 | [dma_alloc.h](dma_alloc.h) | DMA 内存分配器接口 — 从参考工程复用 |
 | [dma_alloc.cpp](dma_alloc.cpp) | DMA32 堆内存分配实现 (`/dev/dma_heap/system-uncached-dma32`) |
 | [rga_helper.h](rga_helper.h) | RGA 硬件加速封装 — 单例, imresize/imcvtcolor |
@@ -26,13 +26,13 @@
 ```
 模块间通信数据包:
   ChannelFrame   → capture → inference   (BGR 帧 + 通道ID + 时间戳)
-  InferResult    → inference → pipeline   (带框帧 + tracks + proximity + behavior)
+  InferResult    → inference → pipeline   (带框帧 + tracks + proximity + behavior + alert_triggered)
   StreamTask     → pipeline → streaming   (MP4 文件路径)
 
 检测/跟踪/分析:
   Track           → 跟踪结果 (track_id, xyxy, confidence)
   ProximityState  → 靠近状态 (area_ratio, is_close, approach_speed)
-  BehaviorResult  → 行为分析 (label, confidence)
+  BehaviorResult  → 行为分析 (label: 6种, confidence)
 ```
 
 ## FrameBuffer — 解耦利器
@@ -68,6 +68,20 @@ RgaDma32Buffer (RAII)
 
 所有 RGA 操作失败时自动回退 OpenCV (CPU)。
 
+## ThreadPool — 多 NPU 并行调度
+
+```
+dpool::ThreadPool (header-only)
+ ├── 构造函数指定线程数 (默认 4)
+ ├── enqueue(fn) → std::future    # 提交任务, 返回 future
+ └── 析构时自动 join 所有线程
+
+InferenceEngine 使用方式:
+ ├── ThreadPool(4) 创建 4 个工作线程
+ ├── 4 路推理任务 enqueue → future
+ └── 等待所有 future → Phase 2 串行后处理
+```
+
 ## MPP 硬件编解码
 
 ```
@@ -88,8 +102,8 @@ MppEncoder
 
 | 库 | 设备节点 | 用途 |
 |----|---------|------|
-| librga.so | `/dev/rga` | 硬件图像处理 |
-| librockchip_mpp.so | `/dev/mpp_service` | 硬件编解码 |
+| librga.so | `/dev/rga` | 硬件图像处理 (resize/cvtColor/compose) |
+| librockchip_mpp.so | `/dev/mpp_service` | 硬件编解码 (H.264) |
 | librknnrt.so | `/dev/rknpu` | NPU 推理 (inference 模块) |
 
 ## 日志

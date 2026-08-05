@@ -8,6 +8,7 @@
 #include "recording/recorder.h"
 #include "utils/mpp_encoder.h"
 #include "utils/logger.h"
+#include "utils/performance.h"
 
 #include <cstdio>
 #include <cstring>
@@ -31,6 +32,7 @@ Recorder::~Recorder() {
 bool Recorder::initialize(const AppConfig& config) {
     config_ = config;
     output_dir_ = config.output_dir;
+    drop_policy_ = config.recorder_frame_drop;
 
     // 创建输出目录
     struct stat st;
@@ -42,7 +44,8 @@ bool Recorder::initialize(const AppConfig& config) {
 #endif
     }
 
-    LOG_INFO("[Recorder] 初始化完成, 输出目录: %s", output_dir_.c_str());
+    LOG_INFO("[Recorder] 初始化完成, 输出目录: %s, 丢帧策略: %s", output_dir_.c_str(),
+             drop_policy_ == FrameDropPolicy::DROP_OLDEST ? "drop_oldest" : "drop_newest");
     return true;
 }
 
@@ -136,17 +139,22 @@ bool Recorder::start() {
     start_time_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(
         now.time_since_epoch()).count();
 
+    // 创建编码队列 (容量 30 帧) 并启动独立编码线程
+    encode_queue_ = std::make_unique<FrameBuffer<EncodeTask>>(30, "encode_queue");
+    encode_running_.store(true);
+    encode_thread_ = std::thread(&Recorder::encodeLoop, this);
+
     LOG_INFO("[Recorder] 开始录制: %s (%dx%d %dfps)", output_path_.c_str(), w, h, fps);
     return true;
 }
 
 void Recorder::write(const cv::Mat& composite_frame) {
-    if (!is_recording_ || !encoder_ || !fmt_ctx_ || composite_frame.empty()) return;
+    if (!is_recording_ || !encode_queue_ || composite_frame.empty()) return;
 
     int w = config_.output_width;
     int h = config_.output_height;
 
-    // 如果需要 resize
+    // Resize（如有需要）在推理线程完成，减轻编码线程负担
     cv::Mat frame_to_encode;
     if (composite_frame.cols != w || composite_frame.rows != h) {
         cv::resize(composite_frame, frame_to_encode, cv::Size(w, h));
@@ -154,35 +162,95 @@ void Recorder::write(const cv::Mat& composite_frame) {
         frame_to_encode = composite_frame;
     }
 
-    // MPP 编码
-    uint8_t pkt_buf[1024 * 1024];  // 1MB
-    int pkt_size = sizeof(pkt_buf);
-    int ret = encoder_->encodeFrame(frame_to_encode.data, w, h, pkt_buf, &pkt_size);
+    // 克隆帧数据（调用方持有临时对象，共享 cv::Mat 内部 buffer 会导致竞争）
+    EncodeTask task;
+    task.frame = frame_to_encode.clone();
+    task.receive_time = std::chrono::steady_clock::now();
 
-    if (ret == 0 && pkt_size > 0) {
-        // 包装为 AVPacket 并写入 MP4
-        AVPacket pkt;
-        av_init_packet(&pkt);
-        pkt.data         = pkt_buf;
-        pkt.size         = pkt_size;
-        pkt.stream_index = video_stream_->index;
-        pkt.pts          = frame_index_ * (1000 / config_.output_fps);
-        pkt.dts          = pkt.pts;
-        pkt.duration     = 1000 / config_.output_fps;
-
-        av_packet_rescale_ts(&pkt, {1, 1000}, video_stream_->time_base);
-        av_interleaved_write_frame(fmt_ctx_, &pkt);
-        frame_index_++;
+    // 非阻塞入队（10ms 超时，避免阻塞推理线程）
+    if (!encode_queue_->push(std::move(task), 10)) {
+        if (drop_policy_ == FrameDropPolicy::DROP_OLDEST) {
+            // 丢弃最旧帧腾空间，保留最新画面
+            EncodeTask old;
+            encode_queue_->tryPop(old);
+            EncodeTask retry_task;
+            retry_task.frame = frame_to_encode.clone();
+            retry_task.receive_time = std::chrono::steady_clock::now();
+            if (!encode_queue_->push(std::move(retry_task), 10)) {
+                static int drop_count = 0;
+                if (++drop_count <= 3 || drop_count % 30 == 0)
+                    LOG_WARN("[Recorder] 编码队列满，丢弃当前帧 (累计 %d)", drop_count);
+            }
+        } else {
+            // DROP_NEWEST: 直接丢弃当前帧
+            static int drop_count = 0;
+            if (++drop_count <= 3 || drop_count % 30 == 0)
+                LOG_WARN("[Recorder] 编码队列满，丢弃当前帧 (累计 %d)", drop_count);
+        }
     }
+}
+
+// ================================================================
+// 编码线程主循环
+// ================================================================
+
+void Recorder::encodeLoop() {
+    int w = config_.output_width;
+    int h = config_.output_height;
+
+    EncodeTask task;
+    while (encode_queue_->waitAndPop(task)) {  // shutdown + empty → false
+        if (task.frame.empty() || !encoder_) continue;
+
+        // MPP 硬件编码 (在独立线程中安全阻塞)
+        uint8_t pkt_buf[1024 * 1024];  // 1MB
+        int pkt_size = sizeof(pkt_buf);
+        int ret = encoder_->encodeFrame(task.frame.data, w, h, pkt_buf, &pkt_size);
+
+        if (ret == 0 && pkt_size > 0) {
+            // 包装为 AVPacket 并写入 MP4
+            AVPacket pkt;
+            av_init_packet(&pkt);
+            pkt.data         = pkt_buf;
+            pkt.size         = pkt_size;
+            pkt.stream_index = video_stream_->index;
+            pkt.pts          = frame_index_ * (1000 / config_.output_fps);
+            pkt.dts          = pkt.pts;
+            pkt.duration     = 1000 / config_.output_fps;
+
+            av_packet_rescale_ts(&pkt, {1, 1000}, video_stream_->time_base);
+            av_interleaved_write_frame(fmt_ctx_, &pkt);
+            frame_index_++;
+
+            // 统计录制延迟: 收到帧 → MP4 封装完成
+            auto now = std::chrono::steady_clock::now();
+            double latency_ms = std::chrono::duration<double, std::milli>(
+                now - task.receive_time).count();
+            StatsCollector::instance().recordRecordLatency(latency_ms);
+        }
+    }
+
+    LOG_INFO("[Recorder] 编码线程退出 (已编码 %lld 帧)", (long long)frame_index_);
 }
 
 std::string Recorder::stop() {
     if (!is_recording_) return "";
 
-    // 释放 MPP 编码器 (内部会刷新缓冲区)
+    // 1. 关闭编码队列 → 唤醒编码线程处理剩余帧后退出
+    if (encode_queue_) {
+        encode_queue_->shutdown();
+    }
+
+    // 2. 等待编码线程退出（它会处理完队列中剩余帧）
+    if (encode_thread_.joinable()) {
+        encode_thread_.join();
+    }
+    encode_queue_.reset();
+
+    // 3. 释放 MPP 编码器 (内部会刷新缓冲区)
     encoder_.reset();
 
-    // 关闭 FFmpeg muxer
+    // 4. 关闭 FFmpeg muxer
     if (fmt_ctx_) {
         av_write_trailer(fmt_ctx_);
         if (!(fmt_ctx_->oformat->flags & AVFMT_NOFILE))

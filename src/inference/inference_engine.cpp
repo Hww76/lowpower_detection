@@ -16,6 +16,7 @@
 
 #include "inference/inference_engine.h"
 #include "utils/logger.h"
+#include "utils/performance.h"
 #include <chrono>
 #include <thread>
 
@@ -71,7 +72,10 @@ void InferenceEngine::start(CaptureManager* capture) {
     channel_ctxs_.resize(n);
     for (int i = 0; i < n; ++i) {
         auto& ctx = channel_ctxs_[i];
-        ctx.tracker   = std::make_unique<Tracker>();
+        Tracker::Config tracker_cfg;
+        tracker_cfg.max_age  = config_.tracker_max_age;
+        tracker_cfg.min_hits = config_.tracker_min_hits;
+        ctx.tracker = std::make_unique<Tracker>(tracker_cfg);
         ProximityMonitor::Config proximity_cfg;
         proximity_cfg.area_ratio_threshold = config_.proximity_area_ratio;
         ctx.proximity = std::make_unique<ProximityMonitor>(proximity_cfg);
@@ -96,65 +100,177 @@ void InferenceEngine::stop() {
 
 // ================================================================
 // 主循环: Phase 1 并行 NPU 检测 → Phase 2 串行后处理
+//
+// 跳帧策略 (由 alert_mode_ 决定):
+//   WATCH: 每帧从 buffer 消费，仅 1/watch_frame_skip 帧做 NPU 推理+回调
+//          其余帧直接丢弃 (不推理、不回调)，buffer 不堆积
+//   ALERT: 每帧从 buffer 消费，仅 1/alert_frame_skip 帧做 NPU 推理
+//          但每帧都回调 Pipeline (复用缓存检测框)，确保 compose+record 不丢帧
 // ================================================================
+
+void InferenceEngine::setAlertMode(bool alert) {
+    bool was_alert = alert_mode_.exchange(alert);
+    if (was_alert != alert) {
+        // 模式切换时清除缓存标记，强制下一帧做完整 NPU 推理
+        for (auto& ctx : channel_ctxs_) {
+            ctx.has_cached_result = false;
+            ctx.frame_count = 0;
+        }
+        LOG_INFO("[InferenceEngine] 模式切换: %s → %s",
+                 was_alert ? "ALERT" : "WATCH",
+                 alert ? "ALERT" : "WATCH");
+    }
+}
 
 void InferenceEngine::inferLoop() {
     using namespace std::chrono;
     int n = capture_->getChannelCount();
 
     while (!stop_flag_.load()) {
+        auto iter_start = steady_clock::now();
+
         // ============================================================
-        // Phase 1: 收集所有通道的帧，并行提交 NPU 推理
+        // Phase 1: 收集所有通道的帧，按模式决定是否跳帧
         // ============================================================
         struct InferTask {
             int channel_id;
             int64_t timestamp_ms;
             int frame_index;
-            cv::Mat original_frame;               // 保留原帧引用用于画框显示
+            cv::Mat original_frame;
             std::future<DetectResult> future;
+            bool use_cached = false;
+            DetectResult cached_result;
         };
         std::vector<InferTask> tasks;
+
+        bool is_alert = alert_mode_.load();
+        int skip_interval = is_alert ? config_.alert_frame_skip : config_.watch_frame_skip;
+        if (skip_interval < 1) skip_interval = 1;
 
         for (int ch = 0; ch < n; ++ch) {
             ChannelFrame cframe;
             if (!capture_->tryGetFrame(ch, cframe)) continue;
             if (cframe.frame.empty()) continue;
 
-            // 轮询分配 NPU 核心: 4 路 → 3 核心，ch0→NPU0, ch1→NPU1, ch2→NPU2, ch3→NPU0
-            int det_idx = rr_counter_.fetch_add(1, std::memory_order_relaxed) % num_detectors_;
+            auto& ctx = channel_ctxs_[ch];
+            ctx.frame_count++;
 
-            // 通过线程池提交异步推理任务
-            // cv::Mat 引用计数保证帧数据在异步任务执行期间有效
-            auto future = infer_pool_->submit(
-                [this, det_idx, frame = cframe.frame]() -> DetectResult {
-                    std::lock_guard<std::mutex> lock(detector_mutexes_[det_idx]);
-                    return detectors_[det_idx]->infer(frame);
-                });
+            // FPS 统计 (每帧都计数，跳帧也算处理)
+            if (is_alert) {
+                StatsCollector::instance().tickAlertFrame();
+            } else {
+                StatsCollector::instance().tickWatchFrame();
+            }
 
-            tasks.push_back({cframe.channel_id, cframe.timestamp_ms,
-                             cframe.frame_index, cframe.frame, std::move(future)});
+            // 判断是否跳帧
+            bool do_skip = (skip_interval > 1) && ctx.has_cached_result
+                           && (ctx.frame_count % skip_interval != 0);
+
+            if (is_alert) {
+                // ---- ALERT 模式: 每帧都回调，复用检测框 ----
+                if (do_skip) {
+                    InferTask task;
+                    task.channel_id     = ch;
+                    task.timestamp_ms   = cframe.timestamp_ms;
+                    task.frame_index    = cframe.frame_index;
+                    task.original_frame = cframe.frame;
+                    task.use_cached     = true;
+                    task.cached_result  = ctx.last_detect_result;
+                    tasks.push_back(std::move(task));
+                } else {
+                    int det_idx = rr_counter_.fetch_add(1, std::memory_order_relaxed) % num_detectors_;
+                    auto future = infer_pool_->submit(
+                        [this, det_idx, frame = cframe.frame]() -> DetectResult {
+                            std::lock_guard<std::mutex> lock(detector_mutexes_[det_idx]);
+                            return detectors_[det_idx]->infer(frame);
+                        });
+                    InferTask task;
+                    task.channel_id     = ch;
+                    task.timestamp_ms   = cframe.timestamp_ms;
+                    task.frame_index    = cframe.frame_index;
+                    task.original_frame = cframe.frame;
+                    task.use_cached     = false;
+                    task.future         = std::move(future);
+                    tasks.push_back(std::move(task));
+                }
+            } else {
+                // ---- WATCH 模式: 仅推理帧回调，跳帧直接丢弃 ----
+                if (do_skip) {
+                    // 帧已从 buffer 消费，不做任何处理 (不推理、不回调)
+                    continue;
+                }
+                int det_idx = rr_counter_.fetch_add(1, std::memory_order_relaxed) % num_detectors_;
+                auto future = infer_pool_->submit(
+                    [this, det_idx, frame = cframe.frame]() -> DetectResult {
+                        std::lock_guard<std::mutex> lock(detector_mutexes_[det_idx]);
+                        return detectors_[det_idx]->infer(frame);
+                    });
+                InferTask task;
+                task.channel_id     = ch;
+                task.timestamp_ms   = cframe.timestamp_ms;
+                task.frame_index    = cframe.frame_index;
+                task.original_frame = cframe.frame;
+                task.use_cached     = false;
+                task.future         = std::move(future);
+                tasks.push_back(std::move(task));
+            }
         }
 
         // ============================================================
-        // Phase 2: 收集结果，串行执行每路后处理
+        // Phase 2: 后处理 + 回调
+        // ALERT: 所有帧都走这里 (含跳帧复用的)
+        // WATCH: 仅推理帧走这里
         // ============================================================
 
         for (auto& task : tasks) {
-            DetectResult det = task.future.get();
-
             int ch = task.channel_id;
             if (ch < 0 || ch >= static_cast<int>(channel_ctxs_.size())) continue;
+            auto& ctx = channel_ctxs_[ch];
 
             ChannelFrame cframe;
             cframe.channel_id   = task.channel_id;
             cframe.timestamp_ms = task.timestamp_ms;
             cframe.frame_index  = task.frame_index;
-            cframe.frame        = task.original_frame;  // 原帧用于画框
+            cframe.frame        = task.original_frame;
 
-            InferResult result = processResult(cframe, det);
+            if (task.use_cached) {
+                // ---- ALERT 跳帧: 只画框，不更新 tracker/proximity ----
+                // 轨迹和靠近状态复用上次完整推理结果，避免缓存检测框
+                // 让 tracker 来回 toggle，导致 track 无法清除、hold_time 无法触发
+                DetectResult det = task.cached_result;
+                InferResult result;
+                result.channel_id       = ch;
+                result.timestamp_ms     = cframe.timestamp_ms;
+                result.frame            = drawBoxesOnly(cframe.frame, det);
+                result.tracks           = ctx.last_full_result.tracks;
+                result.proximity_states = ctx.last_full_result.proximity_states;
+                result.behaviors        = ctx.last_full_result.behaviors;
+                result.alert_triggered  = ctx.last_full_result.alert_triggered;
 
-            // 通知 Pipeline
-            if (result_cb_) result_cb_(result);
+                if (result_cb_) result_cb_(result);
+            } else {
+                // ---- 完整推理: NPU 检测 → 后处理 ----
+                DetectResult det = task.future.get();
+                ctx.last_detect_result = det;
+                ctx.has_cached_result = true;
+
+                InferResult result = processResult(cframe, det);
+
+                // 缓存完整结果 (供 ALERT 跳帧复用)
+                ctx.last_full_result = result;
+
+                if (result_cb_) result_cb_(result);
+            }
+        }
+
+        // 记录推理延迟 (仅对真正做了后处理的帧)
+        if (!tasks.empty()) {
+            auto iter_end = steady_clock::now();
+            double total_ms = duration<double, std::milli>(iter_end - iter_start).count();
+            double per_frame_ms = total_ms / static_cast<double>(tasks.size());
+            for (size_t i = 0; i < tasks.size(); ++i) {
+                StatsCollector::instance().recordInferenceLatency(per_frame_ms);
+            }
         }
 
         if (tasks.empty()) {
@@ -181,6 +297,30 @@ InferResult InferenceEngine::processResult(const ChannelFrame& cframe,
 
     // Step 1: 转换检测结果为 Track 格式
     std::vector<Track> detections = convertDetections(det);
+
+    // 无人检测: 立即清除所有 track 和靠近状态
+    // 避免 zombie track 的旧坐标被 proximity 误判为 "仍靠近"
+    if (detections.empty()) {
+        ctx.tracker->reset();
+        ctx.proximity->reset();
+        result.alert_triggered = false;
+        // 画空帧(无框)
+        cv::Mat annotated(cv::Size(config_.img_size, config_.img_size), CV_8UC3,
+                          cv::Scalar(0, 0, 0));
+        if (!cframe.frame.empty()) {
+            cv::Mat display_frame;
+            if (cframe.frame.cols != config_.img_size ||
+                cframe.frame.rows != config_.img_size) {
+                cv::resize(cframe.frame, display_frame,
+                           cv::Size(config_.img_size, config_.img_size));
+            } else {
+                display_frame = cframe.frame.clone();
+            }
+            display_frame.copyTo(annotated);
+        }
+        result.frame = annotated;
+        return result;
+    }
 
     // Step 2: 跟踪
     std::vector<Track> tracks = ctx.tracker->update(detections);
@@ -240,6 +380,44 @@ InferResult InferenceEngine::processResult(const ChannelFrame& cframe,
     }
 
     return result;
+}
+
+// ================================================================
+// 仅画框 (不更新 tracker/proximity/behavior)，ALERT 跳帧复用
+// ================================================================
+
+cv::Mat InferenceEngine::drawBoxesOnly(const cv::Mat& frame, const DetectResult& det) {
+    cv::Mat annotated(cv::Size(config_.img_size, config_.img_size), CV_8UC3,
+                      cv::Scalar(0, 0, 0));
+
+    if (!frame.empty()) {
+        cv::Mat display_frame;
+        if (frame.cols != config_.img_size || frame.rows != config_.img_size) {
+            cv::resize(frame, display_frame, cv::Size(config_.img_size, config_.img_size));
+        } else {
+            display_frame = frame.clone();
+        }
+        display_frame.copyTo(annotated);
+    }
+
+    // 画检测框 (无需 track_id 和 behavior label，简化为 "detected")
+    for (const auto& box : det.boxes) {
+        if (box.class_id != 0) continue;  // 只画 person
+
+        cv::Scalar color(0, 255, 0);
+        cv::rectangle(annotated,
+                       cv::Point(static_cast<int>(box.x1), static_cast<int>(box.y1)),
+                       cv::Point(static_cast<int>(box.x2), static_cast<int>(box.y2)),
+                       color, 2);
+
+        char label[32];
+        snprintf(label, sizeof(label), "person %.2f", box.confidence);
+        cv::putText(annotated, label,
+                     cv::Point(static_cast<int>(box.x1), static_cast<int>(box.y1) - 5),
+                     cv::FONT_HERSHEY_SIMPLEX, 0.4, color, 1);
+    }
+
+    return annotated;
 }
 
 std::vector<Track> InferenceEngine::convertDetections(const DetectResult& det) {

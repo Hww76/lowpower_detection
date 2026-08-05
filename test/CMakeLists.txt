@@ -9,6 +9,7 @@
 #   ./test_encoder [w] [h] [frames] [bitrate]
 #   ./test_inference <model.rknn> [mp4_file] [frames]
 #   ./test_recorder [frames] [w] [h]
+#   ./test_tcp_sender [port] [clips_dir]
 #
 # 压力测试:
 #   ./test_capture_stress <mp4_file> [channels] [duration_sec]
@@ -55,6 +56,7 @@ add_lpd_test(test_capture)
 add_lpd_test(test_encoder)
 add_lpd_test(test_inference)
 add_lpd_test(test_recorder)
+add_lpd_test(test_tcp_sender)
 
 # ================================================================
 # 压力测试
@@ -68,6 +70,6 @@ add_lpd_test(test_encoder_stress)
 add_lpd_test(test_param_sweep)
 
 message(STATUS "=== Test Targets ===")
-message(STATUS "  Module:   test_capture | test_encoder | test_inference | test_recorder")
+message(STATUS "  Module:   test_capture | test_encoder | test_inference | test_recorder | test_tcp_sender")
 message(STATUS "  Stress:   test_capture_stress | test_encoder_stress")
 message(STATUS "  Sweep:    test_param_sweep")

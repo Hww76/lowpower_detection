@@ -36,28 +36,30 @@ A smart surveillance system that runs in low‑FPS standby mode and automaticall
   ┌──────────┐  person close OR shaking   ┌──────────┐
   │  WATCH   │ ────────────────────────▶   │  ALERT   │
   │ 值守     │                             │ 报警     │
-  │ skip=10  │   ◀─────────────────────── │ skip=1   │
+  │ skip=10* │   ◀─────────────────────── │ skip=5*  │
   │ ~3 fps   │  no person + no shake      │ ~25 fps  │
   └──────────┘  for hold_time ms           └──────────┘
-                                                 │
-                                     ┌───────────┴───────────┐
-                                     │  RGA 2x2 compose       │
-                                     │  4×640x640 → 1280x1080 │
-                                     └───────────┬───────────┘
-                                                 │
-                                     ┌───────────┴───────────┐
-                                     │  MPP H.264 encode      │
-                                     │  + FFmpeg MP4 mux      │
-                                     └───────────┬───────────┘
-                                                 │
-                                     ┌───────────┴───────────┐
-                                     │  RTMP push (post-alert)│
-                                     └───────────────────────┘
+       * configurable via                        │
+     watch_frame_skip                 ┌──────────┴───────────┐
+                                      │  RGA 2x2 compose       │
+                                      │  4×640x640 → 1280x1080 │
+                                      │  (every frame)          │
+                                      └───────────┬───────────┘
+                                                  │
+                                      ┌───────────┴───────────┐
+                                      │  MPP H.264 encode      │
+                                      │  + FFmpeg MP4 mux      │
+                                      └───────────┬───────────┘
+                                                  │
+                                      ┌───────────┴───────────┐
+                                      │  RTMP push (post-alert)│
+                                      └───────────────────────┘
+            * configurable via alert_frame_skip
 ```
 
-- **WATCH** — Low‑FPS standby: skips frames, runs inference every 10th frame (~3 fps inference), minimizes NPU/power usage.
-- **ALERT** — Full‑FPS vigilance: runs inference on every frame, composes 4‑channel 2×2 grid (1280×1080), records via MPP hardware encoding.
-- **Transition** — Global state: **any channel detects a close person OR gyroscope detects shaking** → ALERT. All channels clear + no shaking for hold_time → WATCH.
+- **WATCH** — Low‑FPS standby: skips frames, runs NPU inference every `watch_frame_skip` frames (~3 fps inference when skip=10), minimizes NPU/power usage. Skipped frames are discarded (no callback).
+- **ALERT** — Full‑FPS recording: **every frame** triggers 2×2 compose + MPP encode + MP4 recording. NPU inference may be skipped per `alert_frame_skip` (e.g., infer every 5th frame), reusing cached detections for skipped frames.
+- **Transition** — Global state: **any channel detects a close person OR gyroscope detects shaking** → ALERT. All channels clear + no shaking for `alert_hold_time_ms` → WATCH.
 
 ### Alert Trigger Sources
 
@@ -81,8 +83,10 @@ Both sources feed into the same state machine — if **either** fires, ALERT is 
 | **2×2 composite recording** | 4 channels merged into single 1280×1080 MP4 |
 | **Smart recording** | Auto‑triggered MPP‑encoded MP4 clips on alert |
 | **RTMP streaming** | Push recorded clips via RTMP |
-| **Person tracking** | IoU‑based multi‑object tracker |
+| **Person tracking** | IoU‑based multi‑object tracker (configurable max_age, min_hits) |
 | **Behavior analysis** | 6 heuristic labels: approaching/departing/close/stationary/lingering/detected |
+| **Frame‑skip inference** | Mode‑aware: WATCH discards skipped frames; ALERT composites every frame, skips NPU only |
+| **Performance monitoring** | StatsCollector: capture/inference/record latency, WATCH/ALERT FPS, dropped frame rate |
 | **Gyro shake detection** | 3‑axis angular velocity → magnitude → debounce → shaking state |
 | **Decoupled modules** | Capture, Inference, Gyro, Pipeline are independent threads |
 | **File‑based config** | `.config` key=value format, no recompile needed |
@@ -152,6 +156,10 @@ Both sources feed into the same state machine — if **either** fires, ALERT is 
 
 Each NPU core has its **own** `rknn_context` (separate `rknn_init` + `rknn_set_core_mask`), loaded with the same `person_detect.rknn` model. The 4th channel round‑robins to the first available core, blocked by mutex until that core is free.
 
+**Mode‑aware frame‑skip:** The InferenceEngine receives `setAlertMode(bool)` from the Pipeline state machine:
+- **WATCH** — Only `1/watch_frame_skip` frames get NPU inference + callback. Skipped frames are discarded entirely (no callback, no compose).
+- **ALERT** — Only `1/alert_frame_skip` frames get NPU inference, but **every frame** triggers a callback. Skipped frames reuse the most recent detection results (cached track positions and behavior labels appended to the current raw frame). This ensures recording is continuous at full FPS while NPU workload is configurable.
+
 ### Hardware Acceleration Stack
 
 ```
@@ -212,12 +220,13 @@ Per‑frame journey (CAMERA mode, one channel):
       should_alert = person OR shake
 
 ⑭ WATCH: store frame; if should_alert → enterAlert()
-⑮ ALERT: refresh timestamp if should_alert;
-      composeGrid (4×640×640 → RGA tile → 1280×1080);
-      Recorder.write(composite);
-      if shouldExitAlert (no person + no shake for hold_time) → exitAlert()
+⑮ ALERT: every frame → composeGrid (4×640×640 → RGA tile → 1280×1080) + Recorder.write(composite);
+      refresh timestamp if should_alert (person close OR gyro shaking);
+      Note: NPU inference may be skipped per alert_frame_skip (cached detections reused),
+      but compose + record always runs on every frame for smooth full‑FPS recording.
+      if shouldExitAlert (no person + no shake for alert_hold_time_ms) → exitAlert()
 
-⑯ exitAlert: MPP encode flush → FFmpeg MP4 mux → StreamPusher RTMP push
+⑯ exitAlert: MPP encode flush → FFmpeg MP4 mux → StreamPusher RTMP push (or TCP FileSender)
 ```
 
 ---
@@ -230,10 +239,15 @@ low_power_detection/
 ├── LICENSE
 ├── change.log                        # Detailed change history
 ├── CMakeLists.txt                    # Build configuration (C++17, GLOB_RECURSE)
-├── build_rk3588.sh                   # Cross-compilation script (aarch64)
-├── run.sh                            # Multi-mode launcher
-├── default.config                    # Default configuration template
-├── mp4.config / mp4_one.config       # Offline test configs
+├── script/
+│   ├── build.sh                      # Native build script
+│   ├── build_rk3588.sh               # Cross-compilation script (aarch64)
+│   ├── run.sh                        # Multi-mode launcher
+│   └── run_mp4.sh                    # MP4 compatibility wrapper
+├── config/
+│   ├── default.config                # Default configuration template
+│   ├── mp4.config                    # 4-channel MP4 test config
+│   └── mp4_one.config                # 1-channel MP4 test config
 ├── todo.md
 │
 ├── src/
@@ -359,7 +373,7 @@ cp /path/to/your_person_detect.rknn models/person_detect.rknn
 ### 5. Build
 
 ```bash
-./build_rk3588.sh                  # cross-compile for RK3588 aarch64
+./script/build_rk3588.sh                  # cross-compile for RK3588 aarch64
 # or natively on the device:
 mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j$(nproc)
 ```
@@ -368,13 +382,13 @@ mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j$(nproc
 
 ```bash
 # Default config
-./run.sh
+./script/run.sh
 
 # 4 MP4 files (offline test)
-./run.sh --mp4
+./script/run.sh --mp4
 
 # MIPI camera with gyro shake detection
-./run.sh --mipi --gyro
+./script/run.sh --mipi --gyro
 
 # Custom config
 ./low_power_detection -c /path/to/my.config
@@ -384,7 +398,7 @@ mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j$(nproc
 
 ## Configuration
 
-See [default.config](default.config) for all available options.
+See [default.config](config/default.config) for all available options.
 
 ### Capture Modes
 
@@ -419,7 +433,10 @@ camera3_pixel_format = yuyv
 | `nms_threshold` | 0.45 | NMS IoU threshold |
 | `proximity_area_ratio` | 0.12 | BBox area > 12% → "close" |
 | `alert_hold_time_ms` | 2000 | Ms without any trigger before exiting ALERT |
-| `watch_frame_skip` | 10 | Infer every 10th frame in WATCH mode |
+| `watch_frame_skip` | 10 | NPU infer every Nth frame in WATCH (discards rest) |
+| `alert_frame_skip` | 5 | NPU infer every Nth frame in ALERT (non‑inferred frames still composite+record) |
+| `tracker_max_age` | 5 | Max consecutive misses before deleting a track (in inference frames) |
+| `tracker_min_hits` | 2 | Min consecutive hits before confirming a track |
 | `output_width` | 1280 | 2×2 composite width (2 × 640 tile) |
 | `output_height` | 1080 | 2×2 composite height (2 × 540 tile) |
 | `stream_bitrate` | 2000000 | Recording/push bitrate (2 Mbps) |
@@ -445,9 +462,9 @@ camera3_pixel_format = yuyv
 ### Cross‑compilation (for RK3588)
 
 ```bash
-./build_rk3588.sh                                    # Release build
-./build_rk3588.sh --tests                            # Build with tests
-./build_rk3588.sh --clean --tests                    # Clean build with tests
+./script/build_rk3588.sh                                    # Release build
+./script/build_rk3588.sh --tests                            # Build with tests
+./script/build_rk3588.sh --clean --tests                    # Clean build with tests
 
 # Manual cmake invocation:
 cmake .. \
@@ -485,7 +502,7 @@ make -j$(nproc)
 ### Build Tests
 
 ```bash
-./build_rk3588.sh --tests
+./script/build_rk3588.sh --tests
 # or: cd build && cmake .. -DBUILD_TESTS=ON && make -j$(nproc)
 ```
 
@@ -556,8 +573,10 @@ Total: **72 combinations** (~24 minutes for a 15‑second video).
 - [x] Gyro shake detection (SH3001/L3G4200D via Linux input subsystem)
 - [x] `run.sh` multi‑mode launcher (mp4/mipi/usb/mixed/sweep + --gyro)
 - [x] Module tests + stress tests + hyperparameter sweep (7 test targets)
+- [x] WATCH/ALERT configurable frame‑skip (watch_frame_skip + alert_frame_skip)
+- [x] Tracker zombie‑track fix (configurable max_age/min_hits, reset on zero detections)
+- [x] Performance monitoring (StatsCollector: latency percentiles, per‑state FPS, drop rate)
 - [ ] End‑to‑end integration test on RK3588
-- [ ] Performance benchmarking & optimization
 
 ---
 
@@ -583,14 +602,16 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
   ┌──────────┐  有人靠近 OR 晃动    ┌──────────┐
   │  WATCH   │ ──────────────────▶   │  ALERT   │
   │ 值守     │                       │ 报警     │
-  │ skip=10  │   ◀───────────────── │ skip=1   │
+  │ skip=10* │   ◀───────────────── │ skip=5*  │
   │ ~3 fps   │  无人 + 无晃动 持续   │ ~25 fps  │
   └──────────┘  hold_time ms          └──────────┘
+   * 由 watch_frame_skip              * 由 alert_frame_skip
+     配置                             配置 (NPU 跳帧, 但每帧都合成+录制)
 ```
 
-- **WATCH** — 低帧率监控，每 10 帧推理一次，降低 NPU 功耗
-- **ALERT** — 全帧率 2×2 合成录像 (1280×1080)，MPP 硬件编码
-- **触发条件** — 全局状态：任意通道有人靠近 **或** 陀螺仪检测到晃动 → ALERT；全部通道无靠近 **且** 晃动停止持续 hold_time → WATCH
+- **WATCH** — 低帧率监控，每 `watch_frame_skip` 帧推理一次（默认每 10 帧），降低 NPU 功耗。跳过的帧直接丢弃（无回调）。
+- **ALERT** — 全帧率录像：**每一帧**都触发 2×2 合成 + MPP 编码 + MP4 录制。NPU 推理可按 `alert_frame_skip` 跳帧（如每 5 帧推理一次），跳过的帧复用缓存的检测结果。
+- **触发条件** — 全局状态：任意通道有人靠近 **或** 陀螺仪检测到晃动 → ALERT；全部通道无靠近 **且** 晃动停止持续 `alert_hold_time_ms` → WATCH
 
 ### 告警触发源
 
@@ -646,16 +667,18 @@ src/
 - 4 路独立采集，支持 RTSP/MIPI/USB/MP4 四种模式
 - RK3588 **三核 NPU 并行**推理，ThreadPool 调度，3 个 RknnDetector 实例
 - MPP 硬件编解码，H.264/H.265 低功耗
+- **模式感知跳帧推理**：WATCH 丢弃跳帧，ALERT 每帧合成录制、仅跳过 NPU（可配置间隔）
+- **性能监控**：StatsCollector 采集/推理/录制延迟百分位、分状态 FPS、丢帧率
 - **陀螺仪晃动检测**：三轴角速度 → 幅值 → 去抖 → 与人体检测联动
-- WATCH/ALERT 双模式，有人靠近 **或** 晃动 → 立即 ALERT，无人+无晃动 hold_time → WATCH
+- WATCH/ALERT 双模式（可配置 `watch_frame_skip` + `alert_frame_skip`），有人靠近 **或** 晃动 → 立即 ALERT，无人+无晃动 hold_time → WATCH
 - 模块解耦：采集、推理、陀螺仪、推流独立线程，通过 FrameBuffer/回调 通信
 - 文件配置：.config 格式，无需重新编译
-- run.sh 多模式启动器：mp4/mipi/usb/mixed/sweep + --gyro
+- `./script/run.sh` 多模式启动器：mp4/mipi/usb/mixed/sweep + --gyro
 
 ## 构建
 
 ```bash
-./build_rk3588.sh                  # 交叉编译 (aarch64)
+./script/build_rk3588.sh                  # 交叉编译 (aarch64)
 
 # 或本地编译：
 mkdir build && cd build
@@ -663,9 +686,9 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j$(nproc)
 
 # 运行
-./run.sh --mp4                     # 4 路 MP4 离线测试
-./run.sh --mipi --gyro             # MIPI 摄像头 + 陀螺仪晃动检测
-./low_power_detection -c default.config
+./script/run.sh --mp4                     # 4 路 MP4 离线测试
+./script/run.sh --mipi --gyro             # MIPI 摄像头 + 陀螺仪晃动检测
+./low_power_detection -c config/default.config
 ```
 
 ## 测试
@@ -675,7 +698,7 @@ make -j$(nproc)
 ### 编译测试
 
 ```bash
-./build_rk3588.sh --tests
+./script/build_rk3588.sh --tests
 ```
 
 ### 模块测试

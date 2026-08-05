@@ -8,7 +8,7 @@
 |------|------|
 | [proximity.h](proximity.h) | 靠近度判断 — 基于 bbox 面积占比 |
 | [proximity.cpp](proximity.cpp) | 滑动窗口 + 线性回归计算靠近速度 |
-| [behavior.h](behavior.h) | 行为分析器 — 启发式规则分类 |
+| [behavior.h](behavior.h) | 行为分析器 — 启发式规则分类 (6 种标签) |
 | [behavior.cpp](behavior.cpp) | 基于速度历史的 6 种行为分类 |
 
 ## ProximityMonitor
@@ -30,6 +30,16 @@ ProximityState:
 > 当前使用 bbox 面积占比作为距离代理指标，无需深度传感器。
 > bbox 越大 = 人越近，对正面靠近场景足够有效。
 
+### 与 Pipeline 联动
+
+`ProximityState::is_close` 是 ALERT 触发条件之一:
+
+```
+InferResult::alert_triggered = any(track → ProximityState::is_close)
+```
+
+Pipeline 中将其与 `GyroReader::isShaking()` 做 OR 逻辑，任一为真即触发 ALERT。
+
 ## BehaviorAnalyzer
 
 ```
@@ -46,8 +56,8 @@ BehaviorResult:
   departing    — avg_speed < -threshold (连续远离)
   close        — is_close && |avg_speed| < threshold
   stationary   — |avg_speed| < threshold*0.5 (几乎静止)
-  lingering    — 速度在一定范围内波动
-  detected     — 数据不足, 无法判断
+  lingering    — 速度在一定范围内波动 (徘徊)
+  detected     — 数据不足, 无法判断 (跟踪历史不够)
 
 置信度计算:
   符号一致性: 同符号帧占比 × 70% + 基础 30%
@@ -62,8 +72,12 @@ ProximityMonitor prox;
 prox.setFrameSize(640, 640);
 
 BehaviorAnalyzer behavior;
+// 可选: 自定义靠近速度阈值
+// BehaviorAnalyzer::Config cfg;
+// cfg.approach_speed_threshold = 0.002f;
+// BehaviorAnalyzer behavior(cfg);
 
-// 每帧调用
+// 每帧调用 (InferenceEngine::processResult 内部)
 auto tracks = tracker.update(detections);
 auto states = prox.update(tracks);
 auto results = behavior.analyze(tracks, states);

@@ -61,6 +61,11 @@ public:
     void setRecordFrameCallback(RecordFrameCallback cb) { record_cb_ = std::move(cb); }
     void setResultCallback(ResultCallback cb) { result_cb_ = std::move(cb); }
 
+    /// 通知推理引擎当前是否为 ALERT 模式 (影响跳帧策略)
+    /// - WATCH: 每帧从 buffer 取出，仅 1/watch_frame_skip 帧做 NPU 推理+回调，其余丢弃
+    /// - ALERT: 每帧从 buffer 取出，仅 1/alert_frame_skip 帧做 NPU 推理，但每帧都回调 (复用检测框)
+    void setAlertMode(bool alert);
+
     bool isRunning() const { return running_.load(); }
 
 private:
@@ -69,6 +74,9 @@ private:
 
     /// 单帧后处理: 跟踪 → 靠近 → 行为 → 画框 (检测结果由外部传入)
     InferResult processResult(const ChannelFrame& cframe, const DetectResult& det);
+
+    /// 仅画框 (不更新 tracker/proximity/behavior)，ALERT 跳帧时复用
+    cv::Mat drawBoxesOnly(const cv::Mat& frame, const DetectResult& det);
 
     /// 转换检测框为 Track 格式
     std::vector<Track> convertDetections(const DetectResult& det);
@@ -89,6 +97,9 @@ private:
         std::unique_ptr<ProximityMonitor> proximity;
         std::unique_ptr<BehaviorAnalyzer> behavior;
         int frame_count = 0;
+        DetectResult last_detect_result;  // 缓存最近一次检测结果 (用于跳帧画框)
+        InferResult last_full_result;     // 缓存最近一次完整推理结果 (跳帧复用 track/alert 状态)
+        bool has_cached_result = false;
     };
     std::vector<ChannelInferContext> channel_ctxs_;
 
@@ -99,6 +110,7 @@ private:
     std::thread infer_thread_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_flag_{false};
+    std::atomic<bool> alert_mode_{false};  // Pipeline 状态: false=WATCH, true=ALERT
 
     // 回调
     AlertCallback alert_cb_;

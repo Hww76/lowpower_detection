@@ -19,6 +19,7 @@
 #include "config/app_config.h"
 #include "pipeline/pipeline.h"
 #include "utils/logger.h"
+#include "utils/performance.h"
 
 #include <iostream>
 #include <string>
@@ -27,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <ctime>
 
 namespace {
 
@@ -130,6 +132,19 @@ int main(int argc, char* argv[]) {
     LOG_INFO("正在停止管道...");
     pipeline.stop();
     pipeline.printStats();
+
+    // ---- 保存性能统计到 log/YYYY-MM-DD.log ----
+    {
+        auto now = std::chrono::system_clock::now();
+        std::time_t t = std::chrono::system_clock::to_time_t(now);
+        std::tm tm_buf;
+        localtime_r(&t, &tm_buf);
+        char log_file[128];
+        snprintf(log_file, sizeof(log_file), "log/%04d-%02d-%02d.log",
+                 tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday);
+        lpd::StatsCollector::instance().printStats();
+        lpd::StatsCollector::instance().saveToFile(log_file);
+    }
 
     LOG_INFO("系统已正常退出");
     return 0;
